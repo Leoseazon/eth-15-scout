@@ -1107,7 +1107,8 @@ export default {
     if(req.headers.get('Authorization')!=='Bearer '+env.SCOUT_ADMIN_TOKEN)
       return json({error:'Unauthorized'},401);
     const stub=env.SCOUT_CONTROLS.getByName('v4-seven-controls');
-    return stub.fetch(new Request('https://internal'+path,req));
+    // Preserve authenticated pagination and cursor query parameters to the isolated DO.
+    return stub.fetch(new Request('https://internal'+path+new URL(req.url).search,req));
   },
   async scheduled(_event,env,ctx){
     const stub=env.SCOUT_CONTROLS.getByName('v4-seven-controls');
