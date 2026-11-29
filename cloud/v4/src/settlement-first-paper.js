@@ -6,6 +6,7 @@ import {assessDailyRisk,entryBudget,PAPER_POLICY} from './v3-policy.js';
 import {evaluateSettlementFirst,SETTLEMENT_FIRST_VERSION,MAX_PAPER_ENTRY_ASK,NORMAL_PREMIUM_ASK,exceptionalPremiumEligible} from './settlement-first.js';
 import {scoreBuyConfidence} from './buy-confidence.js';
 import {priceAwareOpportunity} from './context-opportunity.js';
+import {rejectZeroFamilyBuy,advanceMainPositionDefense} from './main-position-defense.js';
 const valid=n=>Number.isFinite(n);
 const cents=n=>Math.ceil(Math.max(0,n)*100-1e-8)/100;
 const dollar=n=>Number(n.toFixed(2));
@@ -81,7 +82,7 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
   const pos=s.open;
   if(active?.ticker===pos.ticker&&book?.ticker===pos.ticker&&
      book?.source==='KALSHI_WEBSOCKET_ORDERBOOK'&&book.valid===true&&
-     book.fresh===true&&book.receivedAt<=now&&now-book.receivedAt<=5000){
+     book.fresh===true&&book.crossed!==true&&book.receivedAt<=now&&now-book.receivedAt<=5000){
    const b=pos.side==='UP'?book.yesBid:book.noBid;
    const bid=Number(b?.price),size=Number(b?.sizeFp);
    const remaining=(Date.parse(pos.closeTime)-now)/60_000;
@@ -93,6 +94,11 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
     if(remaining<=PAPER_POLICY.stopLossArmedMinutes&&decline>=.40)
      why='40% contract-price emergency stop (last 6 minutes)';
     else if(bid>=.96&&remaining>1)why='96c executable displayed bid exit';
+    if(!why){
+     const defense=advanceMainPositionDefense(pos,{bid,bookReceivedAt:book.receivedAt,
+      now,index,threeTrend:context?.three?.trend});
+     if(defense.exit)why=defense.reason+' (confirmed paper risk defense)';
+    }
     if(why&&closeEarly(s,pos,book,bid,why,now)){
      risk(s,now);
      s.lastV4SettlementDecision={at:now,side:pos.side,status:'PAPER_SELL',
@@ -130,6 +136,19 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
   if(s.window){s.window.reason=d.reason;if(s.window.lastWatch!==d.reason){
    note(s,now,'WATCH',d.reason,active.ticker);s.window.lastWatch=d.reason;}}
   return {status:'WATCH',notice:'PASS / WATCH: '+d.reason,candidate:d};
+ }
+ // Prevent unqualified Opportunistic BUYs where all 3 independent evidence
+ // families disagree with the proposed contract side; cheaper is NOT enough.
+ // This veto is before the paper debit and official forecast commit.
+ if(rejectZeroFamilyBuy(d,profile)){
+  const reason='ZERO_DIRECTIONAL_EVIDENCE_FAMILIES';
+  s.lastV4SettlementDecision={...s.lastV4SettlementDecision,
+   status:'WATCH',reason};
+  if(s.window){s.window.reason=reason;
+   if(s.window.lastWatch!==reason){note(s,now,'WATCH',reason,active.ticker);
+    s.window.lastWatch=reason;}}
+  return {status:'WATCH',notice:'PASS / WATCH: '+reason,
+   candidate:{...d,status:'WATCH',reason}};
  }
  // Independent fail-closed paper-debit guard: no ask above 87c, ever.
  if(!Number.isFinite(d.ask)||d.ask>MAX_PAPER_ENTRY_ASK)
