@@ -34,11 +34,10 @@ export function advanceMainPositionDefense(position,{bid,bookReceivedAt,now,inde
    threeMinuteTrend:['UP','DOWN','NEUTRAL'].includes(threeTrend)?threeTrend:'UNVERIFIED',
    earlyThresholdPct:Math.round(threshold*100),
    action:'WATCH'};
- if(decline>=.60){
-  position.defenseAssessment.action='EARLY_SEVERE_EXIT';
-  return {exit:true,reason:'EARLY_SEVERE_60_PERCENT_CONTRACT_DROP',
-   version:MAIN_DEFENSE_VERSION,threshold,decline};
- }
+ // Do not create an unvalidated single-quote 60% panic sale.
+ // Severe drawdowns follow the same two-independent-receipt confirmation
+ // before the final-six-minute legacy hard stop. Exact severe policy is
+ // reserved for matched bid-path forward research.
  if(decline+1e-10<threshold){
   position.earlyDefenseCandidate=null;
   return wait('EARLY_DRAWDOWN_NOT_CONFIRMED',{threshold,decline});
