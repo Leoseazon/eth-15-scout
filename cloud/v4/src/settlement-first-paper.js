@@ -94,7 +94,10 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
     if(remaining<=PAPER_POLICY.stopLossArmedMinutes&&decline>=.40)
      why='40% contract-price emergency stop (last 6 minutes)';
     else if(bid>=.96&&remaining>1)why='96c executable displayed bid exit';
-    if(!why){
+    // The independent fast exit path has a book but NO full market/index context.
+    // It must preserve the pending two-bid candidate from the prior full tick.
+    // Still allow the original 96c / last-six-minute 40% exits above.
+    if(!why&&one&&five&&context?.three&&context?.five){
      const defense=advanceMainPositionDefense(pos,{bid,bookReceivedAt:book.receivedAt,
       now,index,threeTrend:context?.three?.trend});
      if(defense.exit)why=defense.reason+' (confirmed paper risk defense)';
