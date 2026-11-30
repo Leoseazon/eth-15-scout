@@ -6,7 +6,7 @@ import {assessDailyRisk,entryBudget,PAPER_POLICY} from './v3-policy.js';
 import {evaluateSettlementFirst,SETTLEMENT_FIRST_VERSION,MAX_PAPER_ENTRY_ASK,NORMAL_PREMIUM_ASK,exceptionalPremiumEligible} from './settlement-first.js';
 import {scoreBuyConfidence} from './buy-confidence.js';
 import {priceAwareOpportunity} from './context-opportunity.js';
-import {rejectZeroFamilyBuy,advanceMainPositionDefense} from './main-position-defense.js';
+import {rejectZeroFamilyBuy,advanceMainPositionDefense,contractDrawdownAtLeast40} from './main-position-defense.js';
 const valid=n=>Number.isFinite(n);
 const cents=n=>Math.ceil(Math.max(0,n)*100-1e-8)/100;
 const dollar=n=>Number(n.toFixed(2));
@@ -89,17 +89,17 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
    if(valid(bid)&&bid>0&&bid<1&&valid(size)&&size>=pos.qty){
     const estimatedProceeds=pos.qty*bid-fee(bid,pos.qty);
     pos.markPnl=dollar(estimatedProceeds-pos.cost);
-    const decline=(pos.entry-bid)/pos.entry;
     let why=null;
-    if(remaining<=PAPER_POLICY.stopLossArmedMinutes&&decline>=.40)
+    if(remaining<=PAPER_POLICY.stopLossArmedMinutes&&contractDrawdownAtLeast40(pos.entry,bid))
      why='40% contract-price emergency stop (last 6 minutes)';
     else if(bid>=.96&&remaining>1)why='96c executable displayed bid exit';
-    // The independent fast exit path has a book but NO full market/index context.
-    // It must preserve the pending two-bid candidate from the prior full tick.
-    // Still allow the original 96c / last-six-minute 40% exits above.
-    if(!why&&one&&five&&context?.three&&context?.five){
+    // MAIN Update 2 candidate: authenticate two exchange-frame identities.
+    // This fast held-side bid path must not require optional Kraken candles.
+    // Optional recovery grace stays OFF pending a distinct owner decision.
+    if(!why){
      const defense=advanceMainPositionDefense(pos,{bid,bookReceivedAt:book.receivedAt,
-      now,index,threeTrend:context?.three?.trend});
+      bookSid:book.sid,bookSeq:book.seq,now,index,
+      threeTrend:context?.three?.trend,allowRecoveryGrace:false});
      if(defense.exit)why=defense.reason+' (confirmed paper risk defense)';
     }
     if(why&&closeEarly(s,pos,book,bid,why,now)){
