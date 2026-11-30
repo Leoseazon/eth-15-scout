@@ -63,9 +63,19 @@ test('Unverified index uses 40% two-bid fallback',()=>{
  assert.equal(advanceMainPositionDefense(p,{bid:.29,bookReceivedAt:T+14000,now:T+15000,index:null}).exit,false);
  assert.equal(advanceMainPositionDefense(p,{bid:.28,bookReceivedAt:T+29000,now:T+30000,index:null}).exit,true);
 });
-test('Severe 60% decline exits on first fresh held-side bid with depth',()=>{
- const s=setup();const r=run(s,0,.19);
- assert.equal(r.status,'PAPER_SELL');assert.match(r.notice,/60_PERCENT_CONTRACT_DROP/);
+// PR #24 correction: the draft contains NO authorized one-bid 60% panic exit.
+// This tests existing draft behavior only; MAIN Update 2's uniform 40% policy
+// and 12m-to-6m timing must be implemented and approved separately.
+test('Severe 60% decline waits for a second fresh bid; no first-bid override',()=>{
+ const s=setup();
+ const first=run(s,0,.19);
+ assert.equal(first.status,'HOLD');
+ assert.ok(s.open);assert.equal(s.trades.length,0);
+ const second=run(s,15000,.19);
+ assert.equal(second.status,'PAPER_SELL');
+ assert.match(second.notice,/EARLY_TWO_BID_/);
+ assert.equal(s.trades.length,1);
+ assert.equal(s.trades[0].fillVerified,false);
 });
 test('Insufficient held-side bid depth cannot authorize a sale',()=>{
  const s=setup();assert.equal(run(s,0,.34,1699,2).status,'HOLD');
