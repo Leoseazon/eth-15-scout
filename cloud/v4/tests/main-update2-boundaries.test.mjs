@@ -127,3 +127,29 @@ test('shallow book cannot exit and unrelated profiles stay unchanged',()=>{
  assert.equal(run(q,0,.19).status,'HOLD');
  assert.equal(run(q,15000,.19).status,'HOLD');
 });
+
+
+test('quote candidate survives JSON restart; identical frame still cannot double-confirm',()=>{
+ const p=pos();step(p,0,.29);
+ const restored=JSON.parse(JSON.stringify(p));
+ assert.equal(restored.earlyDefenseCandidate.seq,100);
+ assert.equal(step(restored,15000,.29,{bookSeq:100}).exit,false);
+ assert.equal(step(restored,15000,.29,{bookSeq:115}).exit,true);
+});
+test('one-use grace flag survives JSON restart and never grants a second grace',()=>{
+ const p=pos();
+ step(p,0,.29,{index:index(1699,T-1000),
+  threeTrend:'UP',allowRecoveryGrace:true});
+ step(p,15000,.29,{index:index(1699.5,T+14000),
+  threeTrend:'UP',allowRecoveryGrace:true});
+ const restored=JSON.parse(JSON.stringify(p));
+ assert.equal(restored.defenseGraceUsed,true);
+ assert.equal(step(restored,45000,.29,{index:null,
+  allowRecoveryGrace:true}).exit,true);
+});
+test('incorrect ticker, crossed and stale websocket books never authorize a paper sale',()=>{
+ const s=state();assert.equal(run(s,0,.29,{ticker:'KXETH15M-OTHER'}).status,'HOLD');
+ assert.equal(run(s,15000,.29,{crossed:true}).status,'HOLD');
+ assert.equal(run(s,30000,.29,{receivedAt:T}).status,'HOLD');
+ assert.equal(s.trades.length,0);
+});
