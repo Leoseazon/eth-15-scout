@@ -27,6 +27,7 @@ import {checkCFValuesAccess} from './cf-access.js';
 import {verifyCFWebSocket} from './cf-ws-probe.js';
 import {getV4StorageInventory} from './storage-inventory.js';
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
+import {observeMainSupportResistance} from './main-support-resistance-shadow.js';
 import {MAIN_PROFILE_VERSION,selectMainProfile,mainProfileIsSupported}
  from './main-strategy-profiles.js';
 import {assessMainDecisionCoherence,assessMainHeldExitCoherence}
@@ -377,6 +378,7 @@ export class ScoutEngineV4 extends DurableObject {
     // Research-only prospective comparison; never an entry/exit instruction.
     let mainCoherence=null; // post-decision observation ONLY
     let exitBookSample=null,exitIndexSample=null,exitSocketSample=null;
+    let srVerifiedIndexForTick=null; // observer context only; never a trading input
     // Disarming new entries must NOT switch an existing V4 position to the
     // unrelated V3-derived close/stop policy. Manage it with its original
     // V4 paper exit rules until it is safely settled.
@@ -418,7 +420,9 @@ export class ScoutEngineV4 extends DurableObject {
           sourceAgeMs:Number.isSafeInteger(verified.sourceAt)?
             Date.now()-verified.sourceAt:null
         };
-        if(s.lastOfficialIndexCheck.fresh)index=verified;
+        if(s.lastOfficialIndexCheck.fresh){
+          index=verified;srVerifiedIndexForTick=verified;
+        }
       }
       // REST verification may take seconds; re-read the live socket NOW,
       // otherwise the entry simulator might evaluate a stale book snapshot.
@@ -560,6 +564,20 @@ export class ScoutEngineV4 extends DurableObject {
       catch{shadowProbe={status:'UNAVAILABLE',reason:'Baseline shadow probe unavailable',
         candidate:null,calibratedProbability:null,executableFillVerified:false}}
     }
+    // MAIN Update 3: strictly POST-DECISION, read-only 5m S/R context.
+    // Uses only candles already fetched for this tick; no new market API.
+    // Failures are informational and cannot change any BUY/HOLD/SELL logic.
+    try{
+      s.mainSupportResistanceShadow=observeMainSupportResistance({
+        closedFive:fresh?fiveCandles:[],now:Date.now(),
+        spot:tickerSpot,index:srVerifiedIndexForTick,
+        target:Number(market?.floor_strike),oneSd:one?.sd,
+        three:context.three
+      });
+    }catch{
+      s.mainSupportResistanceShadow={status:'UNAVAILABLE',
+        reason:'SR_OBSERVER_FAILED',mode:'SHADOW_ONLY',decisionEffect:false};
+    }
     // Never block decisions on Kalshi settlement-data availability.
     // Run AFTER step() to ensure the bot handles the current market first.
     // Chart reuses the engine's successfully fetched reference candles.
@@ -584,6 +602,7 @@ export class ScoutEngineV4 extends DurableObject {
           support:finite(m5.support),resistance:finite(m5.resistance)},
         secondary:{rsi14:finite(m5.rsi),macd:finite(m5.macd),
           macdSignal:finite(m5.signal)},
+        supportResistanceShadow:s.mainSupportResistanceShadow,
         candles:{m1:smallCandles(oneCandles),
           m3:smallCandles(aggregate3m(oneCandles)),
           m5:smallCandles(fiveCandles)}
@@ -834,6 +853,7 @@ export class ScoutEngineV4 extends DurableObject {
         lastWindowScanOkayAt:s.lastWindowScanOkayAt||null,
         lastWindowScanError:s.lastWindowScanError||null,
         marketSnapshot:s.marketSnapshot||null,
+        mainSupportResistanceShadow:s.mainSupportResistanceShadow||null,
         settlementPhase:settlementClockPhase(
           s.marketSnapshot?.contract?.close_time||s.open?.closeTime||'',Date.now()),
         officialSettlementIndexAvailable:!!s.lastOfficialIndexCheck?.fresh&&
