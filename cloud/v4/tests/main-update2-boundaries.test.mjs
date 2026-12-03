@@ -15,7 +15,7 @@ const index=(price=1699,at=T-1000)=>({
  indexId:'ETHUSD_RTI',validValuesVerified:true,price,sourceAt:at
 });
 const step=(p,ms,bid,over={})=>advanceMainPositionDefense(p,{
- bid,bookReceivedAt:T+ms-1000,bookSid:1,bookSeq:100+ms/1000,
+ bid,bookReceivedAt:T+ms-1000,bookSession:'fixture-session-a',bookSid:1,bookSeq:100+ms/1000,
  now:T+ms,index:index(1699,T+ms-1000),threeTrend:'DOWN',...over
 });
 const market={ticker,close_time:new Date(T+600000).toISOString()};
@@ -29,7 +29,8 @@ const state=()=>({...freshPaperState(),armed:true,monitoring:true,
  open:pos(),blocked:[ticker],pending:[],decisions:[],trades:[],events:[]});
 const run=(s,ms,bid,extra={})=>settlementFirstPaperStep(s,{
  market,index:index(1699,T+ms-1000),one:null,five:null,context:null,
- book:book(ms,bid,20,extra),now:T+ms
+ book:book(ms,bid,20,extra),now:T+ms,
+ defenseSession:Object.hasOwn(extra,'defenseSession')?extra.defenseSession:'fixture-session-a'
 });
 test('12m exact is excluded, immediately under 12m eligible, 6m exact excluded',()=>{
  assert.equal(step(pos(12),0,.29).reason,'OUTSIDE_EARLY_DEFENSE_WINDOW');
@@ -129,7 +130,7 @@ test('shallow book cannot exit and unrelated profiles stay unchanged',()=>{
 });
 
 
-test('quote candidate survives JSON restart; identical frame still cannot double-confirm',()=>{
+test('serialized candidate in same connection cannot double-confirm identical frame',()=>{
  const p=pos();step(p,0,.29);
  const restored=JSON.parse(JSON.stringify(p));
  assert.equal(restored.earlyDefenseCandidate.seq,100);
@@ -152,4 +153,44 @@ test('incorrect ticker, crossed and stale websocket books never authorize a pape
  assert.equal(run(s,15000,.29,{crossed:true}).status,'HOLD');
  assert.equal(run(s,30000,.29,{receivedAt:T}).status,'HOLD');
  assert.equal(s.trades.length,0);
+});
+
+
+test('Early qualifying frames do not restart the 10-second confirmation clock',()=>{
+ const p=pos();step(p,0,.30);
+ const first=p.earlyDefenseCandidate.at;
+ assert.equal(step(p,5000,.30).reason,'EARLY_DRAWDOWN_WAIT_MINIMUM_CONFIRMATION_INTERVAL');
+ assert.equal(p.earlyDefenseCandidate.at,first);
+ assert.equal(step(p,9999,.30,{bookSeq:109}).exit,false);
+ assert.equal(p.earlyDefenseCandidate.at,first);
+ assert.equal(step(p,10000,.30).exit,true);
+});
+test('Out-of-order receipt and sequence cannot confirm or replace the first valid bid',()=>{
+ const p=pos();step(p,0,.30);
+ assert.equal(step(p,15000,.30,{bookSeq:99}).reason,'OUT_OF_ORDER_EXCHANGE_EVENT');
+ assert.equal(p.earlyDefenseCandidate.seq,100);
+ assert.equal(step(p,15000,.30,{bookSeq:115}).exit,true);
+});
+test('New connection or restarted isolate cannot confirm the old session despite reused sid',()=>{
+ const p=pos();step(p,0,.30);
+ const restored=JSON.parse(JSON.stringify(p));
+ assert.equal(step(restored,15000,.30,{bookSession:'fixture-session-b'}).exit,false);
+ assert.equal(restored.earlyDefenseCandidate.session,'fixture-session-b');
+ assert.equal(step(restored,30000,.30,{bookSession:'fixture-session-b'}).exit,true);
+});
+test('Main paper integration requires connection identity for early defense only',()=>{
+ const s=state();
+ assert.equal(run(s,0,.30,{defenseSession:null}).status,'HOLD');
+ assert.equal(run(s,15000,.30,{defenseSession:null}).status,'HOLD');
+ assert.equal(run(s,30000,.30).status,'HOLD');
+ assert.equal(run(s,45000,.30,{defenseSession:'fixture-session-b'}).status,'HOLD');
+ assert.equal(run(s,60000,.30,{defenseSession:'fixture-session-b'}).status,'PAPER_SELL');
+ const q=state();
+ assert.equal(run(q,240000,.30,{defenseSession:null}).status,'PAPER_SELL');
+});
+test('Persisted recovery grace cannot override the explicitly disabled live policy',()=>{
+ const p=pos(10,{defenseGraceUntil:T+20000,defenseGraceUsed:true});
+ assert.equal(step(p,0,.30).exit,false);
+ assert.equal(p.defenseGraceUntil,null);
+ assert.equal(step(p,10000,.30).exit,true);
 });

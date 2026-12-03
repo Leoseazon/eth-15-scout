@@ -24,9 +24,10 @@ const setup=()=>({...freshPaperState(),armed:true,monitoring:true,
  open:pos(),blocked:[ticker],pending:[],decisions:[],trades:[],events:[]});
 const run=(s,ms,bid,price=1699,depth=20,extra={})=>settlementFirstPaperStep(s,{
  market,index:index(price,T+ms-1000),one,five,context,
- book:{...book(T+ms,bid,depth),...extra},now:T+ms});
+ book:{...book(T+ms,bid,depth),...extra},now:T+ms,
+ defenseSession:'fixture-session-a'});
 const advance=(p,bid,ms,price=1699,extra={})=>advanceMainPositionDefense(p,{
- bid,bookReceivedAt:T+ms-1000,bookSid:1,bookSeq:100+ms/1000,
+ bid,bookReceivedAt:T+ms-1000,bookSession:'fixture-session-a',bookSid:1,bookSeq:100+ms/1000,
  now:T+ms,index:index(price,T+ms-1000),threeTrend:'DOWN',...extra});
 test('MAIN Update 1 blocks zero-family only and preserves discounted one-family candidates',()=>{
  assert.equal(rejectZeroFamilyBuy({status:'CANDIDATE',familySupport:0},'OPPORTUNISTIC'),true);

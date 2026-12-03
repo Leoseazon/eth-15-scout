@@ -4,7 +4,7 @@
  * default; original final-six-minute and 96c exits remain in paper state machine.
  * No broker orders, external fetches or calibrated prediction probabilities.
  */
-export const MAIN_DEFENSE_VERSION='V4-MAIN-U2-CANDIDATE-20261129-v2';
+export const MAIN_DEFENSE_VERSION='V4-MAIN-U2-CANDIDATE-20261202-v3';
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const safeTime=x=>Number.isSafeInteger(x)&&x>0;
 const priceTicks=p=>{
@@ -25,13 +25,14 @@ export function rejectZeroFamilyBuy(candidate,profile){
 // full held-side quantity depth and quote/source ages. sid/seq identify
 // exchange frames; receipt timestamps ALONE cannot confirm two updates.
 export function advanceMainPositionDefense(position,{
- bid,bookReceivedAt,bookSid,bookSeq,now,index,threeTrend,
+ bid,bookReceivedAt,bookSession,bookSid,bookSeq,now,index,threeTrend,
  allowRecoveryGrace=false
 }={}){
  const wait=(reason,extra={})=>({exit:false,reason,version:MAIN_DEFENSE_VERSION,...extra});
  if(position?.entryStrategyProfile!=='OPPORTUNISTIC')return wait('OTHER_PROFILE_UNCHANGED');
  if(!safeTime(now)||!safeTime(bookReceivedAt)||bookReceivedAt>now||
-    now-bookReceivedAt>5000||!Number.isSafeInteger(bookSid)||bookSid<1||
+    now-bookReceivedAt>5000||typeof bookSession!=='string'||!bookSession||
+    !Number.isSafeInteger(bookSid)||bookSid<1||
     !Number.isSafeInteger(bookSeq)||bookSeq<1||
     priceTicks(position?.entry)===null||priceTicks(bid)===null)
   return wait('INVALID_HELD_BID_EVIDENCE');
@@ -53,7 +54,7 @@ export function advanceMainPositionDefense(position,{
  const entryTicks=priceTicks(position.entry),bidTicks=priceTicks(bid);
  const dropPct=Math.round(10000*(entryTicks-bidTicks)/entryTicks)/100;
  position.defenseAssessment={version:MAIN_DEFENSE_VERSION,asOf:now,
-  bidReceiptAt:bookReceivedAt,bidSid:bookSid,bidSeq:bookSeq,
+  bidReceiptAt:bookReceivedAt,bidSession:bookSession,bidSid:bookSid,bidSeq:bookSeq,
   declinePct:dropPct,earlyThresholdPct:40,
   officialTargetSide:verifiedIndex?(margin<0?'OPPOSING':'FAVORING'):'UNVERIFIED',
   signedTargetMargin:margin,threeMinuteTrend:trend,action:'WATCH'};
@@ -64,6 +65,8 @@ export function advanceMainPositionDefense(position,{
  }
  // A previously verified pair may receive only one bounded grace, if
  // explicitly enabled in a separately authorized research configuration.
+ // A persisted or injected grace timer must never override the OFF setting.
+ if(allowRecoveryGrace!==true)position.defenseGraceUntil=null;
  if(safeTime(position.defenseGraceUntil)){
   if(now<position.defenseGraceUntil)return wait('RECOVERY_GRACE_ACTIVE');
   position.defenseGraceUntil=null;
@@ -73,10 +76,17 @@ export function advanceMainPositionDefense(position,{
    version:MAIN_DEFENSE_VERSION,declinePct:dropPct};
  }
  const prior=position.earlyDefenseCandidate;
- if(prior&&prior.sid===bookSid&&prior.seq===bookSeq)
+ const sameSubscription=prior&&prior.session===bookSession&&prior.sid===bookSid;
+ if(sameSubscription&&prior.seq===bookSeq)
   return wait('SAME_EXCHANGE_EVENT_NOT_NEW_CONFIRMATION');
- const elapsed=prior?bookReceivedAt-prior.at:null;
- const independent=prior&&prior.sid===bookSid&&bookSeq>prior.seq&&
+ if(sameSubscription&&(bookSeq<prior.seq||bookReceivedAt<=prior.at))
+  return wait('OUT_OF_ORDER_EXCHANGE_EVENT');
+ const elapsed=sameSubscription?bookReceivedAt-prior.at:null;
+ // Retain the first qualified observation while waiting for the minimum age.
+ // A second early observation must not move the start of the 10s clock.
+ if(sameSubscription&&elapsed<10000)
+  return wait('EARLY_DRAWDOWN_WAIT_MINIMUM_CONFIRMATION_INTERVAL');
+ const independent=sameSubscription&&bookSeq>prior.seq&&
   bookReceivedAt>prior.at&&elapsed>=10000&&elapsed<=30000;
  if(independent){
   const priorMargin=prior.margin;
@@ -94,7 +104,7 @@ export function advanceMainPositionDefense(position,{
   return {exit:true,reason:'EARLY_TWO_BID_40_PERCENT_CONTRACT_DROP',
    version:MAIN_DEFENSE_VERSION,declinePct:dropPct};
  }
- position.earlyDefenseCandidate={at:bookReceivedAt,sid:bookSid,
+ position.earlyDefenseCandidate={at:bookReceivedAt,session:bookSession,sid:bookSid,
   seq:bookSeq,firstBid:bid,margin,indexAt:verifiedIndex?index.sourceAt:null};
  return wait('EARLY_DRAWDOWN_WAIT_SECOND_FRESH_BID',{declinePct:dropPct});
 }

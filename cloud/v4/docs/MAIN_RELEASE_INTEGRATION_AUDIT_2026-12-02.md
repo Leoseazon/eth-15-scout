@@ -1,0 +1,9 @@
+# MAIN release integration draft — 2026-12-02
+Scope MAIN PAPER ONLY. Production is unchanged. Base strategy checkpoint 9bcae4460ff8012c8d591514556c393a7aae0c38; funding correction source fc38f985f63447db6d6beb12c4f448ed43720264; verified deployed source checkpoint 138def6bef877e1fa27fcea605c48bcbb7ab8f12.
+- Preserve MAIN Update 1 zero-family WATCH and same-contract later entry; preserve inexpensive justified entries.
+- MAIN Update 2: retain first qualified observation during 0–<10s; use the first plus a distinct, fresh, full-depth bid 10–30s apart. Reset candidate for a new subscription/connection or >30s gap; clear on recovery. Reject duplicated or backward sequence/receipt. Use per-isolate epoch plus actual transport generation so old connection identity cannot confirm a new session. No optional candle requirement; recovery grace OFF even if a stale timer exists. Keep final <=6m single-bid 40% stop and >=96c exit with >60s remaining.
+- MAIN Update 3 stays post-decision shadow only. No active barrier, forecasting-weight adjustment, new feed or stake increase.
+- Preserve funding correction files byte-for-byte and carry funding-only Worker routes/status/table into combined code; do not deploy the original PR #27 over the funded version. Funding defaults OFF.
+- Include PR #25 static isolation guard tests, without importing obsolete trading changes.
+- GitHub branches are isolated drafts. No changes to research Worker code entrypoint/config, viewer, deployment configuration, private credentials or original datasets. Shared settlement-first-paper module changes require MAIN-only deployment.
+- Blocking: full runtime recovery protection, isolated real-runtime persistence/transaction proof, fresh CI and dry-run, secure MAIN-only admin route, verified live flat snapshot, explicit one-time funding approval, independent final release authorization. Do not infer profitability from tests.

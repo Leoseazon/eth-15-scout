@@ -60,7 +60,7 @@ function closeEarly(s,pos,book,bid,why,now){
 }
 export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
  now=Date.now(),onPrediction=null,profile='CONSERVATIVE',
- priorOfficialIndex=null}={}){
+ priorOfficialIndex=null,defenseSession=null}={}){
  if(!s||typeof s!=='object')throw TypeError('Missing paper state');
  s.blocked??=[];s.pending??=[];s.trades??=[];s.decisions??=[];s.events??=[];
  const active=market&&/^KXETH15M-/.test(market.ticker||'')?market:null;
@@ -98,7 +98,7 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
     // Optional recovery grace stays OFF pending a distinct owner decision.
     if(!why){
      const defense=advanceMainPositionDefense(pos,{bid,bookReceivedAt:book.receivedAt,
-      bookSid:book.sid,bookSeq:book.seq,now,index,
+      bookSession:defenseSession,bookSid:book.sid,bookSeq:book.seq,now,index,
       threeTrend:context?.three?.trend,allowRecoveryGrace:false});
      if(defense.exit)why=defense.reason+' (confirmed paper risk defense)';
     }
