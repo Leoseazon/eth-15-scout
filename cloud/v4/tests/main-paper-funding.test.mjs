@@ -5,19 +5,23 @@ import {commitMainPaperFunding,ensureMainFundingTable,paperFundingSummary,
  previewMainPaperFunding,MAIN_PAPER_FUNDING_ID,PaperFundingRefusal}
  from '../src/main-paper-funding.js';
 const NOW=1796000000000;
+const RELEASE='a'.repeat(40);
 const baseRuntime=()=>({initial:100,cash:54.19,realized:-45.81,
  monitoring:false,armed:false,open:null,pending:[],
  blocked:['HISTORICAL-MARKET'],window:{ticker:'HISTORICAL-MARKET'},
  lastV4SettlementDecision:{status:'WATCH',reason:'NO_ELIGIBLE_SETUP'}});
 const request=(other={})=>({confirmation:'CONFIRM_MAIN_PAPER_DEPOSIT_TO_100',
- expectedCash:'54.19',expectedRealized:'-45.81',expectedTrades:223,...other});
+ expectedCash:'54.19',expectedRealized:'-45.81',expectedTrades:223,approvedReleaseId:RELEASE,...other});
 function setup(runtime=baseRuntime(),trades=223){
  const state={runtime:structuredClone(runtime),trades,
-  funding:new Map(),events:new Map(),injectEventFailure:false};
+  funding:new Map(),events:new Map(),injectEventFailure:false,journalPnl:-45.81};
  const rows=items=>({toArray:()=>items});
  const sql={exec:(statement,...params)=>{
   if(statement.startsWith('CREATE TABLE IF NOT EXISTS main_paper_funding'))return rows([]);
   if(statement==='SELECT COUNT(*) AS count FROM trades')return rows([{count:state.trades}]);
+  // Synthetic cent-denominated journal fixture; not historical trade records.
+  if(statement==='SELECT data FROM trades')return rows(Array.from({length:state.trades},
+   (_,i)=>({data:JSON.stringify({pnl:i===0?state.journalPnl:0})})));
   if(statement.startsWith('SELECT data FROM main_paper_funding WHERE funding_id=')){
    const item=state.funding.get(params[0]);return rows(item?[{data:JSON.stringify(item.receipt)}]:[]);
   }
@@ -81,6 +85,8 @@ test('Approved one-time deposit makes cash $100, leaves trading P&L, original $1
  assert.equal(out.receipt.id,MAIN_PAPER_FUNDING_ID);
  assert.equal(out.receipt.amount,'45.81');
  assert.equal(out.receipt.kind,'PAPER_FUNDING_DEPOSIT');
+ assert.equal(out.receipt.approvedReleaseId,RELEASE);
+ assert.equal(out.receipt.purpose,'RESTORE_MAIN_PAPER_CASH_TO_100');
  assert.equal(x.state.runtime.cash,100);
  assert.equal(x.state.runtime.realized,before.realized);
  assert.equal(x.state.runtime.initial,before.initial);
@@ -170,6 +176,8 @@ test('Malformed amounts, wrong confirmation or unknown fields cannot credit cash
   request({expectedRealized:'invalid'}),
   request({expectedTrades:223.3}),
   request({confirmation:'YES'}),
+  request({approvedReleaseId:'not-a-commit'}),
+  request({approvedReleaseId:undefined}),
   {...request(),extra:true}
  ];
  for(const body of samples){
@@ -201,4 +209,37 @@ test('Static architecture: no schedule or decision path calls the funding primit
  assert.ok(worker.includes("path==='/v1/main-funding/commit'&&req.method==='POST'"));
  assert.ok(worker.includes("req.headers.get('Authorization')!=='Bearer '+env.SCOUT_ADMIN_TOKEN"));
  assert.ok(!worker.slice(worker.indexOf('async scheduled(')).includes('commitMainPaperFunding('));
+});
+
+
+test('Flat runtime with matching request but unreconciled cash is refused in preview and commit',()=>{
+ const x=setup({...baseRuntime(),cash:54.20});
+ const p=previewMainPaperFunding({sql:x.storage.sql,raw:x.state.runtime});
+ assert.equal(p.reason,'MAIN_FLAT_CASH_RECONCILIATION_FAILED');
+ fails(()=>apply(x,request({expectedCash:'54.20'})),'MAIN_FLAT_CASH_RECONCILIATION_FAILED');
+ assert.equal(x.state.funding.size,0);assert.equal(x.state.events.size,0);
+ assert.equal(x.state.runtime.cash,54.20);
+});
+test('Complete trade journal must independently reconcile lifetime realized P&L',()=>{
+ const x=setup();x.state.journalPnl=-45.80;
+ assert.equal(previewMainPaperFunding({sql:x.storage.sql,raw:x.state.runtime}).reason,
+  'MAIN_JOURNAL_REALIZED_PNL_MISMATCH');
+ fails(()=>apply(x),'MAIN_JOURNAL_REALIZED_PNL_MISMATCH');
+ x.state.journalPnl=null;
+ fails(()=>apply(x),'MAIN_JOURNAL_PNL_UNAVAILABLE');
+ assert.equal(x.state.runtime.cash,54.19);assert.equal(x.state.funding.size,0);
+});
+test('Unknown flat state and a different approved release replay fail closed',()=>{
+ fails(()=>apply(setup({...baseRuntime(),open:undefined})),'MAIN_FLAT_POSITION_UNVERIFIED');
+ const x=setup();apply(x);
+ fails(()=>apply(x,request({approvedReleaseId:'b'.repeat(40)})),
+  'FUNDING_ID_ALREADY_USED_FOR_ANOTHER_SNAPSHOT');
+ assert.equal(x.state.funding.size,1);assert.equal(x.state.events.size,1);
+});
+test('Existing other funding row blocks a fresh preview and commit',()=>{
+ const x=setup();x.state.funding.set('OTHER',{amount:100,receipt:{id:'OTHER'}});
+ assert.equal(previewMainPaperFunding({sql:x.storage.sql,raw:x.state.runtime}).reason,
+  'ONLY_ONE_TOPUP_PER_MAIN_ACCOUNT_ALLOWED');
+ fails(()=>apply(x),'ONLY_ONE_TOPUP_PER_MAIN_ACCOUNT_ALLOWED');
+ assert.equal(x.state.runtime.cash,54.19);
 });
