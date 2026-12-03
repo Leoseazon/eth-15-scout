@@ -21,6 +21,7 @@ jobs:
       - run: npm ci
       - name: Verify MAIN funding on isolated local workerd
         run: node v4/tools/verify-main-funding-runtime.mjs
+      - run: node v4/tools/verify-main-maintenance-runtime.mjs
       - run: npm run check
       - run: npm test
       - name: Parse protected two-Worker deployment runner (Windows PowerShell 5.1)
@@ -50,6 +51,7 @@ jobs:
       - run: npm ci
       - name: Verify MAIN funding on isolated local workerd
         run: node v4/tools/verify-main-funding-runtime.mjs
+      - run: node v4/tools/verify-main-maintenance-runtime.mjs
       - run: npx wrangler deploy --dry-run --outdir .cloudflare-build
       - run: npx wrangler deploy --config wrangler.v3test.toml --dry-run --outdir .cloudflare-build-v3test
       - run: node --check viewer-worker.js
