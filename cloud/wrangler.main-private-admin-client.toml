@@ -1,0 +1,14 @@
+# Operator-only local dev config. NEVER wrangler deploy this file.
+# Do not use --remote or expose the local server. Requires separate owner approval.
+name = "eth15-main-local-admin-client"
+main = "v4/tools/main-private-admin-client.mjs"
+compatibility_date = "2026-11-18"
+workers_dev = false
+preview_urls = false
+[dev]
+ip = "127.0.0.1"
+port = 8799
+[[services]]
+binding = "MAIN_ADMIN"
+service = "eth-15-scout-cloud-v4test"
+remote = true
