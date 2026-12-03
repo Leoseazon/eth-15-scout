@@ -4,10 +4,15 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {Miniflare} from 'miniflare';
+import {Miniflare,convertV4MiniflareOptions} from 'miniflare';
+import {build} from 'esbuild';
 const dir=await mkdtemp(join(tmpdir(),'eth15-main-funding-local-'));
-const root=fileURLToPath(new URL('../',import.meta.url));
 const worker=fileURLToPath(new URL('./fixtures/main-funding-runtime-worker.mjs',import.meta.url));
+// Miniflare 5 no longer discovers modules. Bundle the fixture exactly once
+// with the already locked esbuild, and provide an explicit ES module manifest.
+const {outputFiles}=await build({entryPoints:[worker],bundle:true,write:false,
+ format:'esm',platform:'neutral',external:['cloudflare:workers'],logLevel:'silent'});
+assert.equal(outputFiles.length,1);
 const testToken='LOCAL-FUNDING-TEST-NOT-A-PRODUCTION-SECRET';
 const request={confirmation:'CONFIRM_MAIN_PAPER_DEPOSIT_TO_100',
  expectedCash:'54.19',expectedRealized:'-45.81',expectedTrades:2,approvedReleaseId:'a'.repeat(40)};
@@ -16,16 +21,17 @@ const fixture='/__local-funding-test/';
 let mf=null;
 async function restart(enabled){
  if(mf){await mf.dispose();mf=null;}
- mf=new Miniflare({
-  modules:true,modulesRoot:root,scriptPath:worker,
-  modulesRules:[{type:'ESModule',include:['**/*.js','**/*.mjs'],fallthrough:true}],
+ // The pinned v5 beta accepts its config-based format via the official converter.
+ mf=new Miniflare(convertV4MiniflareOptions({
+  name:'eth15-main-local-funding-test',modulesRoot:dir,
+  modules:[{type:'ESModule',path:join(dir,'fixture.mjs'),contents:outputFiles[0].text}],
   compatibilityDate:'2026-11-18',host:'127.0.0.1',port:0,cf:false,
   durableObjects:{SCOUT_V4:{className:'LocalFundingHarness',useSQLite:true}},
-  durableObjectsPersist:dir,
+  resourcePersistencePath:join(dir,'state'),
   bindings:{LOCAL_FUNDING_TEST:'1',SCOUT_ADMIN_TOKEN:testToken,
    SCOUT_V4_PAPER_MODE:'disabled',V4_SETTLEMENT_FIRST_EXPERIMENT:'false',
    MAIN_PAPER_FUNDING_ENABLED:enabled?'true':'false'}
- });
+ }));
  await mf.ready;
 }
 async function call(path,{method='GET',body,auth=true,status=200}={}){
