@@ -26,6 +26,7 @@ import {KalshiResearchSocket} from './research-socket.js';
 import {checkCFValuesAccess} from './cf-access.js';
 import {verifyCFWebSocket} from './cf-ws-probe.js';
 import {getV4StorageInventory} from './storage-inventory.js';
+import {mainRecoveryCheckpoint,MAIN_RECOVERY_PATH} from './main-recovery-checkpoint.js';
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
 import {MAIN_PROFILE_VERSION,selectMainProfile,mainProfileIsSupported}
  from './main-strategy-profiles.js';
@@ -774,6 +775,12 @@ export class ScoutEngineV4 extends DurableObject {
   }
   async fetch(req){
     const path=new URL(req.url).pathname;
+    // Private, opt-in recovery evidence only. The helper also checks the
+    // server admin credential because the viewer has a direct DO binding.
+    if(path===MAIN_RECOVERY_PATH){
+      const result=await mainRecoveryCheckpoint(this.ctx,this.env,req,()=>!!this.busy);
+      return json(result.body,result.status);
+    }
     if(path==='/bootstrap'){
       const s=this.record();
       if(s.monitoring && await this.ctx.storage.getAlarm()===null)
