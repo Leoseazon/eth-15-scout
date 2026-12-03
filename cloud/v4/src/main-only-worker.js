@@ -26,6 +26,8 @@ import {KalshiResearchSocket} from './research-socket.js';
 import {checkCFValuesAccess} from './cf-access.js';
 import {verifyCFWebSocket} from './cf-ws-probe.js';
 import {getV4StorageInventory} from './storage-inventory.js';
+import {mainRecoveryCheckpoint,MAIN_RECOVERY_PATH} from './main-recovery-checkpoint.js';
+import {mainAdminAuthorized,pauseMainFlat,MAIN_MAINTENANCE_PATH} from './main-maintenance.js';
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
 import {ensureMainFundingTable,paperFundingSummary,previewMainPaperFunding,
   commitMainPaperFunding,PaperFundingRefusal} from './main-paper-funding.js';
@@ -777,6 +779,21 @@ export class ScoutEngineV4 extends DurableObject {
   }
   async fetch(req){
     const path=new URL(req.url).pathname;
+    // Defense in depth: direct DO bindings must not bypass admin auth.
+    if(['/v1/start','/v1/stop','/v1/arm','/v1/pause','/v1/main-funding/preview','/v1/main-funding/commit'].includes(path)&&
+       !mainAdminAuthorized(this.env,req))return json({error:'Unauthorized'},401);
+    if(path==='/v1/stop'&&this.env.MAIN_RECOVERY_CHECKPOINT_ENABLED==='true')
+      return json({error:'USE_FLAT_ONLY_MAINTENANCE_ROUTE'},409);
+    if(path===MAIN_MAINTENANCE_PATH){
+      const result=await pauseMainFlat(this.ctx,this.env,req,()=>!!this.busy,()=>{
+        this.stream?.stop();this.researchStream?.stop();
+      });
+      return json(result.body,result.status);
+    }
+    if(path===MAIN_RECOVERY_PATH){
+      const result=await mainRecoveryCheckpoint(this.ctx,this.env,req,()=>!!this.busy);
+      return json(result.body,result.status);
+    }
     if(path==='/bootstrap'){
       const s=this.record();
       if(s.monitoring && await this.ctx.storage.getAlarm()===null)
