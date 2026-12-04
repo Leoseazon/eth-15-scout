@@ -4,6 +4,8 @@
 const API='https://eth-15-scout-v4-view.leoseazon.workers.dev/api/v4/dashboard';
 const LOGIN_API='https://eth-15-scout-v4-view.leoseazon.workers.dev/api/v4/login';
 const JOURNAL_API='https://eth-15-scout-v4-view.leoseazon.workers.dev/api/v4/journal';
+const MAIN_CHECKPOINT_API='https://eth-15-scout-v4-view.leoseazon.workers.dev/api/v4/main-journal-checkpoint';
+let checkpointLoading=false,recentResearchLoading=false;
 const RESEARCH_API='https://eth-15-scout-v4-view.leoseazon.workers.dev/api/v4/research';
 const QUOTE_ARCHIVE_API='https://eth-15-scout-v4-view.leoseazon.workers.dev/api/v4/quote-archive';
 const REST_BOOK_ARCHIVE_API='https://eth-15-scout-v4-view.leoseazon.workers.dev/api/v4/rest-book';
@@ -64,6 +66,7 @@ function connectionVisible(show){
 }
 function reset(message='You have signed out. Use your same username and password to sign in again.'){
  token='';expiresAt=0;lastPayload=null;busy=false;
+ $('export-checkpoint').disabled=true;$('research-recent-export').disabled=true;
  journalState={ready:false,anchor:null,offset:0,events:[],windows:[],totals:null};
  researchState={ready:false,anchor:null,offset:0,rows:[],anchorTotal:0,currentTotal:0};
  try{sessionStorage.removeItem(KEY);localStorage.removeItem(KEY)}catch{}
@@ -657,6 +660,7 @@ function updateJournalControls(data){
    Number(totals?.trades||0),Number(totals?.decisions||0));
  $('export-trades').disabled=!ready;
  $('export-journal').disabled=!ready;
+ $('export-checkpoint').disabled=!ready||!token||checkpointLoading;
  txt('journal-summary',ready?
   String(totals?.events??'—')+' recorded events · '+
   String(totals?.trades??'—')+' completed trade exits · '+
@@ -784,7 +788,8 @@ async function fullJournal(){
    Number(totals.decisions)||0,Number(totals.windows)||0));
  return {format:'ETH-15 Scout V4 research journal',version:2,
   createdAt:new Date().toISOString(),anchor,
-  note:'Simulated fills and fees. Kalshi settled outcome separate from simulated P&L.',
+  note:'Historical anchored rows. Account and pending snapshots may be from a different time; not a reconciled deployment checkpoint. Use compact MAIN account checkpoint instead. Simulated fills and fees; official outcome separate from paper P&L.',
+  accountSnapshotIsIndependent:true,
   totals,events,trades,decisions,windows,pending,
   releaseMarkers:lastPayload?.activity?.releaseMarkers||[],
   open:lastPayload?.status?.open||null,
@@ -854,6 +859,22 @@ $('preview-sell').addEventListener('click',()=>window.ScoutSounds?.preview('PAPE
 $('older-events').addEventListener('click',olderEvents);
 $('export-trades').addEventListener('click',()=>exportResearch('csv'));
 $('export-journal').addEventListener('click',()=>exportResearch('json'));
+async function downloadMainCheckpoint(){
+ if(!token||!journalState.ready||checkpointLoading)return;
+ const session=token;checkpointLoading=true;$('export-checkpoint').disabled=true;
+ journalStatus('Fetching one consistent MAIN account checkpoint…');
+ try{
+  const helper=globalThis.ScoutBoundedExport;
+  const response=await fetch(MAIN_CHECKPOINT_API,{method:'GET',cache:'no-store',headers:{Authorization:'Bearer '+session},signal:AbortSignal.timeout(20000)});
+  const data=await helper.readBoundedJson(response,helper.MAX_DOWNLOAD);
+  const raw=helper.checkpointText(data);
+  if(token!==session)return;
+  download('ETH15-MAIN-Compact-Checkpoint-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json',raw,'application/json');
+  journalStatus('Compact MAIN checkpoint saved: '+data.trades.length+' recent trades; '+data.account.trades+' lifetime. Not a complete runtime backup.');
+ }catch(e){if(token===session)journalStatus('Checkpoint not saved: '+String(e.message||e)+'. If MAIN is busy, try another engine tick.')}
+ finally{checkpointLoading=false;$('export-checkpoint').disabled=!token||!journalState.ready}
+}
+$('export-checkpoint').addEventListener('click',downloadMainCheckpoint);
 setSoundUI();
 
 $('connect-form').addEventListener('submit',e=>{e.preventDefault();login()});
@@ -1028,6 +1049,7 @@ function renderResearch(){
  const ready=researchState.ready;
  $('research-older').disabled=!ready||researchState.offset>=researchState.anchorTotal;
  $('research-export').disabled=!ready||!journalState.ready;
+ $('research-recent-export').disabled=!ready||!token||recentResearchLoading;
  $('stop-audit-run').disabled=!ready||!journalState.ready||!window.ScoutStopAudit;
  txt('research-count',ready?String(researchState.currentTotal)+' recorded':'Not collecting yet');
  txt('research-summary',ready?
@@ -1256,6 +1278,24 @@ async function checkOfficialIndexAccess(){
 $('cf-access-check').addEventListener('click',checkOfficialIndexAccess);
 $('research-older').addEventListener('click',loadOlderResearch);
 $('research-export').addEventListener('click',exportCompleteEvidence);
+async function downloadRecentMainResearch(){
+ if(!token||!researchState.ready||recentResearchLoading)return;
+ const session=token;recentResearchLoading=true;$('research-recent-export').disabled=true;
+ researchStatus('Fetching a bounded recent observation page…');
+ try{
+  const helper=globalThis.ScoutBoundedExport,url=new URL(RESEARCH_API);
+  url.searchParams.set('limit',String(helper.MAX_RESEARCH_ROWS));url.searchParams.set('offset','0');
+  const response=await fetch(url.toString(),{method:'GET',cache:'no-store',headers:{Authorization:'Bearer '+session},signal:AbortSignal.timeout(20000)});
+  const page=await helper.readBoundedJson(response,helper.MAX_RESEARCH_RESPONSE);
+  const raw=helper.recentResearchText(page);
+  if(token!==session)return;
+  download('ETH15-MAIN-Recent-Research-'+new Date().toISOString().replace(/[:.]/g,'-')+'.json',raw,'application/json');
+  const saved=JSON.parse(raw);
+  researchStatus('Saved '+saved.includedRows+' recent observations of '+saved.totalAtAnchor+' at the archive anchor. Partial evidence only; backend history preserved.');
+ }catch(e){if(token===session)researchStatus('Recent evidence not saved: '+String(e.message||e))}
+ finally{recentResearchLoading=false;$('research-recent-export').disabled=!token||!researchState.ready}
+}
+$('research-recent-export').addEventListener('click',downloadRecentMainResearch);
 
 
 

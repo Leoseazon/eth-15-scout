@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="./feed-diagnostics.css">
 <script src="./sounds.js" defer></script>
 <script src="./stop-postmortem.js" defer></script>
+<script src="./main-bounded-export.js" defer></script>
 <script src="./app.js" defer></script>
 <script src="./decision-audit-export.js" defer></script>
 <script src="./cf-ws-probe-ui.js" defer></script>
@@ -273,7 +274,7 @@
   <div class="feed-head"><span>TIME (CT)</span><span>EVENT</span><span>CONTRACT</span><span>DETAILS</span></div>
   <div id="activity-list" class="activity-list"><div class="empty-state">Connect your read-only V4 feed to view actual activity.</div></div>
   <div class="journal-tools"><div><strong>V4 research journal</strong><p id="journal-summary">Permanent cloud journal: awaiting connection</p><small>Paper entries, exits, WATCH/PASS decisions and unresolved settlements. Records are not erased when this page closes.</small></div>
-   <div class="journal-actions"><button type="button" id="older-events" disabled>Load older events</button><button type="button" id="export-trades" disabled>Export trades CSV</button><button type="button" id="export-journal" disabled>Export full journal JSON</button></div></div>
+   <div class="journal-actions"><button type="button" id="older-events" disabled>Load older events</button><button type="button" id="export-trades" disabled>Export trades CSV</button><button type="button" id="export-checkpoint" disabled>Download compact account checkpoint</button><button type="button" id="export-journal" disabled>Export historical journal JSON (large)</button></div></div>
   <p class="activity-footnote" id="journal-message">Amber WATCH = evaluation still in progress. Purple ROUND PASS = final skipped 15-minute round. Neither is an official market outcome or a paper win.</p>
   <section class="outcome-section" aria-labelledby="outcome-title" hidden>
    <div class="outcome-header"><div><p class="eyebrow">OFFICIAL EXCHANGE RECORD</p>
@@ -354,6 +355,7 @@
     </div>
     <div class="journal-actions">
       <button type="button" id="research-older" disabled>Load older observations</button>
+      <button type="button" id="research-recent-export" disabled>Download recent research JSON</button>
       <button type="button" id="research-export" disabled>Export full research evidence JSON</button>
     </div>
   </div>
