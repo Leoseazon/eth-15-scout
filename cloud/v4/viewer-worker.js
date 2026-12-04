@@ -134,7 +134,7 @@ export default {
    return respond({ok:true,readOnly:true,paperOnly:true,
      token:session.token,expiresAt:session.expiresAt},200,origin);
   }
-  if(!['/api/v4/dashboard','/api/v4/journal','/api/v4/research','/api/v4/quote-archive','/api/v4/stream','/api/v4/rest-book',
+  if(!['/api/v4/dashboard','/api/v4/journal','/api/v4/main-journal-checkpoint','/api/v4/research','/api/v4/quote-archive','/api/v4/stream','/api/v4/rest-book',
      '/api/v4/benchmark','/api/v4/public-trades','/api/v4/full-book','/api/v4/cf-access','/api/v4/cf-ws-verify','/api/v4/storage-inventory'].includes(path)||req.method!=='GET')
    return respond({error:'Not found'},404,origin);
   if(!env.SCOUT_V4||!credentialsConfigured(env))
@@ -145,6 +145,15 @@ export default {
    // Only hard-coded read-only Durable Object paths. NEVER proxy arbitrary
    // paths or expose /bootstrap,/arm,/stop to website users.
    const stub=env.SCOUT_V4.getByName('v4-single-paper-scout');
+   if(path==='/api/v4/main-journal-checkpoint'){
+     if(new URL(req.url).search)return respond({error:'Checkpoint takes no query parameters'},400,origin);
+     const result=await stub.fetch('https://internal/v1/main-journal/checkpoint');
+     if(!result.ok)return respond({error:'MAIN checkpoint not ready'},result.status===409?409:502,origin);
+     const data=await result.json();
+     if(data.sourceSystem!=='MAIN'||data.paperOnly!==true||data.readOnly!==true)
+       return respond({error:'Invalid MAIN checkpoint'},502,origin);
+     return respond(data,200,origin);
+   }
    if(path==='/api/v4/journal'){
      const query=new URL(req.url).searchParams;
      const offset=query.get('offset')||'0';
