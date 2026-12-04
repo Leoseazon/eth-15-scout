@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Verify registry checksum before installation
+        run: |
+          node -e "const {execSync}=require('node:child_process'); const actual=JSON.parse(execSync('npm view ws@8.23.0 dist.integrity --json',{encoding:'utf8'})); if(actual!==require('./package-lock.json').packages['node_modules/ws'].integrity) process.exit(1); console.log('Registry integrity verified')"
       - run: npm ci
       - name: Verify targeted ws security override
         run: |
@@ -54,6 +57,9 @@ jobs:
           node-version: '22'
       - run: npm run check
       - run: npm test
+      - name: Verify registry checksum before installation
+        run: |
+          node -e "const {execSync}=require('node:child_process'); const actual=JSON.parse(execSync('npm view ws@8.23.0 dist.integrity --json',{encoding:'utf8'})); if(actual!==require('./package-lock.json').packages['node_modules/ws'].integrity) process.exit(1); console.log('Registry integrity verified')"
       - run: npm ci
       - name: Verify targeted ws security override
         run: |
