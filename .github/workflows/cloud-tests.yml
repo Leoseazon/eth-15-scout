@@ -18,7 +18,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Verify registry checksum before installation
+        run: |
+          node -e "const {execSync}=require('node:child_process'); const actual=JSON.parse(execSync('npm view ws@8.23.0 dist.integrity --json',{encoding:'utf8'})); if(actual!==require('./package-lock.json').packages['node_modules/ws'].integrity) process.exit(1); console.log('Registry integrity verified')"
       - run: npm ci
+      - name: Verify targeted ws security override
+        run: |
+          npm ls ws --all
+          node -e "if (require('./node_modules/ws/package.json').version !== '8.23.0') process.exit(1)"
+      - name: Audit locked development and production dependencies
+        run: npm audit --audit-level=high
+      - name: Verify MAIN funding on isolated local workerd
+        run: node v4/tools/verify-main-funding-runtime.mjs
+      - run: node v4/tools/verify-main-maintenance-runtime.mjs
       - run: npm run check
       - run: npm test
       - name: Parse protected two-Worker deployment runner (Windows PowerShell 5.1)
@@ -45,7 +57,19 @@ jobs:
           node-version: '22'
       - run: npm run check
       - run: npm test
-      - run: npm install
+      - name: Verify registry checksum before installation
+        run: |
+          node -e "const {execSync}=require('node:child_process'); const actual=JSON.parse(execSync('npm view ws@8.23.0 dist.integrity --json',{encoding:'utf8'})); if(actual!==require('./package-lock.json').packages['node_modules/ws'].integrity) process.exit(1); console.log('Registry integrity verified')"
+      - run: npm ci
+      - name: Verify targeted ws security override
+        run: |
+          npm ls ws --all
+          node -e "if (require('./node_modules/ws/package.json').version !== '8.23.0') process.exit(1)"
+      - name: Audit locked development and production dependencies
+        run: npm audit --audit-level=high
+      - name: Verify MAIN funding on isolated local workerd
+        run: node v4/tools/verify-main-funding-runtime.mjs
+      - run: node v4/tools/verify-main-maintenance-runtime.mjs
       - run: npx wrangler deploy --dry-run --outdir .cloudflare-build
       - run: npx wrangler deploy --config wrangler.v3test.toml --dry-run --outdir .cloudflare-build-v3test
       - run: node --check viewer-worker.js

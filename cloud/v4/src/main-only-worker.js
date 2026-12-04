@@ -26,7 +26,11 @@ import {KalshiResearchSocket} from './research-socket.js';
 import {checkCFValuesAccess} from './cf-access.js';
 import {verifyCFWebSocket} from './cf-ws-probe.js';
 import {getV4StorageInventory} from './storage-inventory.js';
+import {mainRecoveryCheckpoint,MAIN_RECOVERY_PATH} from './main-recovery-checkpoint.js';
+import {mainAdminAuthorized,pauseMainFlat,MAIN_MAINTENANCE_PATH} from './main-maintenance.js';
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
+import {ensureMainFundingTable,paperFundingSummary,previewMainPaperFunding,
+  commitMainPaperFunding,PaperFundingRefusal} from './main-paper-funding.js';
 import {MAIN_PROFILE_VERSION,selectMainProfile,mainProfileIsSupported}
  from './main-strategy-profiles.js';
 import {assessMainDecisionCoherence,assessMainHeldExitCoherence}
@@ -114,6 +118,7 @@ export class ScoutEngineV4 extends DurableObject {
       CREATE TABLE IF NOT EXISTS release_markers(
         tag TEXT PRIMARY KEY,first_engine_tick_at INTEGER NOT NULL,
         pre_release_reference_at TEXT NOT NULL,description TEXT NOT NULL);`);
+    ensureMainFundingTable(this.ctx.storage.sql);
     ensureQuoteTable(this.ctx.storage.sql);
     ensureResearchJournal(this.ctx.storage.sql);
     ensureStreamAudit(this.ctx.storage.sql);
@@ -774,11 +779,53 @@ export class ScoutEngineV4 extends DurableObject {
   }
   async fetch(req){
     const path=new URL(req.url).pathname;
+    // Defense in depth: direct DO bindings must not bypass admin auth.
+    if(['/v1/start','/v1/stop','/v1/arm','/v1/pause','/v1/main-funding/preview','/v1/main-funding/commit'].includes(path)&&
+       !mainAdminAuthorized(this.env,req))return json({error:'Unauthorized'},401);
+    if(path==='/v1/stop'&&this.env.MAIN_RECOVERY_CHECKPOINT_ENABLED==='true')
+      return json({error:'USE_FLAT_ONLY_MAINTENANCE_ROUTE'},409);
+    if(path===MAIN_MAINTENANCE_PATH){
+      const result=await pauseMainFlat(this.ctx,this.env,req,()=>!!this.busy,()=>{
+        this.stream?.stop();this.researchStream?.stop();
+      });
+      return json(result.body,result.status);
+    }
+    if(path===MAIN_RECOVERY_PATH){
+      const result=await mainRecoveryCheckpoint(this.ctx,this.env,req,()=>!!this.busy);
+      return json(result.body,result.status);
+    }
     if(path==='/bootstrap'){
       const s=this.record();
       if(s.monitoring && await this.ctx.storage.getAlarm()===null)
         await this.ctx.storage.setAlarm(Date.now()+1000);
       return json({ok:true,monitoring:s.monitoring});
+    }
+    // Admin-only, side-effect-free funding preview. The outer Worker requires
+    // SCOUT_ADMIN_TOKEN; preview never credits money or changes paper state.
+    if(path==='/v1/main-funding/preview'&&req.method==='GET'){
+      return json(previewMainPaperFunding({
+        sql:this.ctx.storage.sql,raw:this.ctx.storage.kv.get('runtime')}));
+    }
+    // Explicitly OFF without a new, separately authorized release flag.
+    // Reject before request parsing or touching the paper bankroll.
+    if(path==='/v1/main-funding/commit'&&req.method==='POST'){
+      if(this.env.MAIN_PAPER_FUNDING_ENABLED!=='true')
+        return json({error:'PAPER_FUNDING_ACTION_DISABLED'},403);
+      if(this.busy)await this.busy.catch(()=>{});
+      let body;
+      try{
+        const raw=await req.text();
+        if(raw.length>1024)throw Error('Request too large');
+        body=JSON.parse(raw);
+      }catch{return json({error:'INVALID_FUNDING_JSON'},400)}
+      try{
+        return json(commitMainPaperFunding({storage:this.ctx.storage,
+          request:body,now:Date.now()}));
+      }catch(e){
+        if(e instanceof PaperFundingRefusal)
+          return json({error:e.code,paperOnly:true},e.status);
+        return json({error:'MAIN_FUNDING_TRANSACTION_FAILED'},500);
+      }
     }
     if(path==='/v1/status'&&req.method==='GET'){
       const s=this.record();
@@ -799,6 +846,7 @@ export class ScoutEngineV4 extends DurableObject {
         latestSettlementDecision:s.lastV4SettlementDecision||null,
         settlementPredictionStats:settlementPredictionStats(this.ctx.storage.sql),
         initial:s.initial,cash:s.cash,
+        paperFunding:paperFundingSummary(this.ctx.storage.sql),
         realized:s.realized,risk:s.risk,open:s.open,pending:s.pending.length,
         ...counts,lastTick:s.lastTick||null,lastError:s.lastError||null,
         lastMarket:s.lastMarket||null,lastNotice:s.lastNotice||null,
