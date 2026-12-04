@@ -28,6 +28,7 @@ import {verifyCFWebSocket} from './cf-ws-probe.js';
 import {getV4StorageInventory} from './storage-inventory.js';
 import {mainRecoveryCheckpoint,MAIN_RECOVERY_PATH} from './main-recovery-checkpoint.js';
 import {mainAdminAuthorized,pauseMainFlat,MAIN_MAINTENANCE_PATH} from './main-maintenance.js';
+import {compactMainJournal,MAIN_CHECKPOINT_PATH} from './main-compact-journal.js';
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
 import {ensureMainFundingTable,paperFundingSummary,previewMainPaperFunding,
   commitMainPaperFunding,PaperFundingRefusal} from './main-paper-funding.js';
@@ -924,6 +925,10 @@ export class ScoutEngineV4 extends DurableObject {
         recentWindows:this.ctx.storage.sql.exec(
          'SELECT data FROM window_outcomes ORDER BY close_at DESC LIMIT 16'
         ).toArray().map(r=>JSON.parse(r.data))});
+    }
+    if(path===MAIN_CHECKPOINT_PATH&&req.method==='GET'){
+      const result=compactMainJournal(this.ctx.storage,()=>!!this.busy);
+      return json(result.body,result.status);
     }
     if(path==='/v1/journal'&&req.method==='GET'){
       // Append-only SQLite is the canonical research record; no 100-row
