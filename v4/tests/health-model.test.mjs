@@ -107,3 +107,35 @@ test('actual app refresh: capability negotiation, three deferred polls, full ref
  timed=true;const pending=ctx.load();callbacks.at(-1)();await pending;
  assert.equal(ctx.busy,false);assert.equal(ctx.refreshController,null);assert.ok(events.includes('v4:dashboard-error'));
 });
+
+test('runtime S/R mode and candidate receipt stay distinct from reference chart levels',()=>{
+ const d=fixture(),version='V4-MAIN-U3-ACTIVE-20261205-v1',p={version,mode:'ACTIVE_ENTRY_PROTECTION'};
+ const label=()=>ctx.V4HealthModel.srPolicy(d,T);
+ assert.equal(label().label,'Unverified');
+ d.status.mainSupportResistancePolicy=p;
+ assert.equal(label().label,'Active');assert.match(label().detail,/no current candidate/);
+ p.latest={version,mode:p.mode,ticker,side:'DOWN',at:T-8254,blockEntry:true,decisionEffect:true,reason:'TARGET_CORRIDOR_BLOCKED'};
+ assert.match(label().detail,/WATCH · DOWN/);assert.equal(label().style,'warning');
+ p.latest.blockEntry=false;p.latest.decisionEffect=false;assert.match(label().detail,/No S\/R block/);
+ p.latest.ticker='OTHER';assert.match(label().detail,/no current candidate/);
+ p.latest.ticker=ticker;p.latest.at=T-46000;assert.match(label().detail,/no current candidate/);
+ p.mode='SHADOW_ONLY';assert.equal(label().label,'Shadow only');
+ p.mode='ACTIVE_ENTRY_PROTECTION';assert.equal(ctx.V4HealthModel.srPolicy(d,T+65000).label,'Unverified');
+ p.version='unknown';assert.equal(label().label,'Unverified');
+});
+test('runtime risk thresholds and utilization are never hardcoded',()=>{
+ const d=fixture();d.status.initial=100;d.status.dailyRisk={softLoss:16,hardLoss:20,netRiskPnl:-10};
+ const get=()=>ctx.V4HealthModel.riskThresholds(d,T);
+ assert.equal(get().softPercent,16);assert.equal(get().hardPercent,20);assert.equal(get().used,50);
+ d.status.dailyRisk.softLoss=12;assert.equal(get().soft,12);
+ d.status.initial=200;d.status.dailyRisk.hardLoss=40;assert.equal(get().used,25);assert.equal(get().hardPercent,20);
+ d.status.dailyRisk.softLoss=null;assert.equal(get().soft,null);
+ d.status.dailyRisk.softLoss=50;assert.equal(get().hard,null);
+ assert.equal(ctx.V4HealthModel.riskThresholds(d,T+65000).soft,null);
+ const html=read('index.html'),app=read('app.js');
+ assert.ok(!html.includes('Reference only; not a V4 BUY gate'));assert.ok(!html.includes('−12% · −$12'));
+ assert.ok(!app.includes('3 aligned independent families'));assert.ok(!app.includes('-risk.netRiskPnl/20'));
+ for(const id of ['sig-sr-policy','sig-sr-assessment','sig-levels','risk-soft-threshold','risk-hard-threshold']){
+  assert.equal(html.split('id="'+id+'"').length,2);assert.ok(app.includes("'"+id+"'"));
+ }
+});

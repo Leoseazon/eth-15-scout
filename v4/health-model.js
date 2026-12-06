@@ -50,5 +50,35 @@
   // that this browser-held quote is still executable.
   return result(delta>MAX_BOOK?'BOOK_AGED_DURING_VIEWER_POLL':'READY',true);
  }
- root.V4HealthModel=Object.freeze({timing,book});
+ // Report actual server policy, not inference from chart levels or old receipts.
+ function srPolicy(data,now){
+  const s=data?.status||{},p=s.mainSupportResistancePolicy,t=timing(data,now);
+  const unknown={label:'Unverified',detail:'No verified current policy',style:'neutral'};
+  if(t.heartbeat!=='READY'||t.displayDelayed||!p||
+     p.version!=='V4-MAIN-U3-ACTIVE-20261205-v1')return unknown;
+  if(p.mode==='SHADOW_ONLY')return {label:'Shadow only',detail:'Observation only; no active entry protection',style:'neutral'};
+  if(p.mode!=='ACTIVE_ENTRY_PROTECTION')return unknown;
+  const base={label:'Active',detail:'Entry protection enabled; no current candidate assessment',style:'success'};
+  const a=p.latest,ticker=s.lastMarket;
+  if(!ticker||!a||a.version!==p.version||a.mode!==p.mode||a.ticker!==ticker||
+     !['UP','DOWN'].includes(a.side)||!valid(a.at)||now-a.at< -5000||now-a.at>45000||
+     typeof a.blockEntry!=='boolean'||a.decisionEffect!==a.blockEntry||
+     typeof a.reason!=='string'||!a.reason)return base;
+  return {...base,detail:(a.blockEntry?'WATCH · ':'No S/R block · ')+a.side+' · '+a.reason.replace(/_/g,' ').slice(0,120),
+   style:a.blockEntry?'warning':'success'};
+ }
+ function riskThresholds(data,now){
+  const s=data?.status||{},r=s.dailyRisk||{},t=timing(data,now);
+  const unknown={soft:null,hard:null,softPercent:null,hardPercent:null,used:null};
+  if(t.heartbeat!=='READY'||t.displayDelayed)return unknown;
+  const positive=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
+  const soft=positive(r.softLoss)?r.softLoss:null,hard=positive(r.hardLoss)?r.hardLoss:null;
+  if(soft!==null&&hard!==null&&soft>=hard)return unknown;
+  const initial=positive(s.initial)?s.initial:null;
+  return {soft,hard,softPercent:soft!==null&&initial!==null?soft/initial*100:null,
+   hardPercent:hard!==null&&initial!==null?hard/initial*100:null,
+   used:hard!==null&&typeof r.netRiskPnl==='number'&&Number.isFinite(r.netRiskPnl)?
+    Math.min(100,Math.max(0,-r.netRiskPnl/hard*100)):null};
+ }
+ root.V4HealthModel=Object.freeze({timing,book,srPolicy,riskThresholds});
 })(globalThis);

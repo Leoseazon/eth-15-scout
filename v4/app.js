@@ -75,6 +75,7 @@ function reset(message='You have signed out. Use your same username and password
  txt('v4-release-verification','Contextual V4 release not verified');
  txt('v4-official-rti-gap','Official index / target gap not verified');
  txt('mode-badge','Disconnected');cls('mode-badge','neutral');
+ renderPolicyAndThresholds(null);
  connectMessage(message);
  document.dispatchEvent(new CustomEvent('v4:dashboard-reset'));
 }
@@ -329,6 +330,21 @@ function renderLiveAction(data){
   ' '+String(last.side||'').trim()+' · '+String(last.ticker||''):'No paper trade recorded');
  txt('live-last-trade-at',last?ct(last.at)+' CT · '+last.message:'—');
 }
+function renderPolicyAndThresholds(data,now=Date.now()){
+ const model=globalThis.V4HealthModel;
+ const policy=model?.srPolicy(data,now);
+ txt('sig-sr-policy',policy?.label||'Unverified');
+ cls('sig-sr-policy',policy?.style||'neutral');
+ txt('sig-sr-assessment',policy?.detail||'No verified current policy');
+ const r=model?.riskThresholds(data,now);
+ const label=(value,percent)=>value===null||value===undefined?'Unverified':
+  (Number.isFinite(percent)?'−'+Number(percent.toFixed(2))+'% · ':'')+money(-value);
+ txt('risk-soft-threshold',label(r?.soft,r?.softPercent));
+ txt('risk-hard-threshold',label(r?.hard,r?.hardPercent));
+ const meter=$('risk-fill');
+ if(meter){meter.style.width=(r?.used??0)+'%';meter.parentElement?.setAttribute('aria-label',
+  r?.used===null||r?.used===undefined?'Daily risk utilization unavailable':'Daily risk utilization '+Math.round(r.used)+'%');}
+}
 function render(data){
  const s=data.status||{},m=data.market||{},c=m.contract||{},pr=m.primary||{},
   sec=m.secondary||{},three=pr.three,five=pr.five,now=Date.now();
@@ -485,15 +501,14 @@ function render(data){
   txt('open-position-value',String(s.open.side||'')+' · '+(s.open.qty||'?')+
    ' paper contracts · '+quote(s.open.entry)+' entry · '+String(s.open.ticker||''));
  }else{txt('open-position-value','No open position')}
- txt('risk-badge',riskMode);cls('risk-badge',riskMode==='HARD'?'danger':riskMode==='SOFT'?'warning':'success');
+ txt('risk-badge',riskMode);cls('risk-badge',riskMode==='HARD'?'danger':riskMode==='SOFT'?'warning':riskMode==='NORMAL'?'success':'neutral');
  txt('daily-risk-value',n(risk.netRiskPnl)===null?'—':money(risk.netRiskPnl,true));
  txt('max-entry',n(risk.maxStake)===null?'—':money(risk.maxStake));
- const used=n(risk.netRiskPnl)===null?0:Math.min(100,Math.max(0,-risk.netRiskPnl/20*100));
- $('risk-fill').style.width=used+'%';
+ renderPolicyAndThresholds(data,now);
  txt('risk-help',riskMode==='HARD'?'Hard halt reached: no further paper entries today.':
  riskMode==='SOFT'?(s.settlementPaperAllowed?
-  'Soft $1.50 PAPER: target cushion, 3 aligned independent families, <=3c spread and 2x bid/ask depth.' :
-  'Soft $1.50 legacy baseline: 7/7 checklist confirmations.') :
+  'SOFT paper: stricter scenario-value and liquidity requirements; ≤3c spread and ≥2x bid/ask depth.' :
+  'SOFT paper: stricter policy; check engine status.') :
  'Normal: max '+(n(risk.maxStake)!==null?money(risk.maxStake):'stake unverified')+
  '; SOFT at '+(n(risk.softLoss)!==null?money(-risk.softLoss):'unverified')+
  '; HARD at '+(n(risk.hardLoss)!==null?money(-risk.hardLoss):'unverified')+'.');
@@ -893,7 +908,7 @@ document.querySelectorAll('[data-tf]').forEach(b=>b.addEventListener('click',()=
 }));
 window.addEventListener('resize',()=>{if(lastPayload)drawChart()});
 setInterval(()=>{if(token&&!document.hidden)load()},15000);
-setInterval(()=>{if(lastPayload){renderLiveAction(lastPayload);txt('metric-age',ago(lastPayload.status?.lastTick));
+setInterval(()=>{if(lastPayload){renderLiveAction(lastPayload);renderPolicyAndThresholds(lastPayload);txt('metric-age',ago(lastPayload.status?.lastTick));
  txt('contract-time',lastPayload.market?.contract?.close_time?
  'Closes '+ct(lastPayload.market.contract.close_time)+' CT':'Latest engine contract')}},15000);
 // One-second LOCAL display update; the 15-second authenticated fetch cadence is unchanged.
