@@ -14,16 +14,24 @@ const fee=(price,qty)=>cents(.07*qty*price*(1-price));
 const dateKey=at=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',
  year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(at));
 const note=(s,at,type,msg,ticker='')=>(s.events??=[]).unshift({time:at,type,msg,ticker});
-function risk(s,now){
+export const MAIN_SOFT_RISK_FRACTION=.16;
+function risk(s,now,mainSoftRiskRoom=false){
  const day=dateKey(now);
  const realizedToday=(s.trades||[]).filter(t=>valid(t.exitAt)&&dateKey(t.exitAt)===day&&valid(t.pnl))
   .reduce((n,t)=>n+t.pnl,0);
  const pending=(s.pending||[]).filter(t=>dateKey(t.time)===day)
   .reduce((n,t)=>n+Math.max(0,t.cost||0),0);
  const openLoss=s.open?valid(s.open.markPnl)?Math.min(0,s.open.markPnl):-s.open.cost:0;
- const previousMode=s.dailyRisk?.day===day?s.dailyRisk.mode:'NORMAL';
+ const softLossFraction=mainSoftRiskRoom===true?MAIN_SOFT_RISK_FRACTION:PAPER_POLICY.dailySoftLossFraction;
+ let previousMode=s.dailyRisk?.day===day?s.dailyRisk.mode:'NORMAL';
+ // One-time policy migration: only an identified old $12 SOFT latch
+ // is reconsidered. Actual daily losses and unresolved exposure are
+ // recomputed; never clear a same-day HARD latch, or a new $16 latch.
+ if(mainSoftRiskRoom===true&&previousMode==='SOFT'&&
+    s.dailyRisk.softLoss===s.initial*PAPER_POLICY.dailySoftLossFraction)
+  previousMode='NORMAL';
  const r=assessDailyRisk({initial:s.initial,realizedToday,openLoss,pendingExposure:pending,
-  previousMode,softGuardEnabled:true});
+  previousMode,softGuardEnabled:true,softLossFraction});
  s.dailyRisk={day,...r};
  return r;
 }
@@ -60,7 +68,8 @@ function closeEarly(s,pos,book,bid,why,now){
 }
 export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
  now=Date.now(),onPrediction=null,profile='CONSERVATIVE',
- priorOfficialIndex=null,defenseSession=null}={}){
+ priorOfficialIndex=null,defenseSession=null,mainSrEntryAssessment=null,
+ mainSoftRiskRoom=false}={}){
  if(!s||typeof s!=='object')throw TypeError('Missing paper state');
  s.blocked??=[];s.pending??=[];s.trades??=[];s.decisions??=[];s.events??=[];
  const active=market&&/^KXETH15M-/.test(market.ticker||'')?market:null;
@@ -103,18 +112,18 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
      if(defense.exit)why=defense.reason+' (confirmed paper risk defense)';
     }
     if(why&&closeEarly(s,pos,book,bid,why,now)){
-     risk(s,now);
+     risk(s,now,mainSoftRiskRoom);
      s.lastV4SettlementDecision={at:now,side:pos.side,status:'PAPER_SELL',
       reason:why,modelVersion:SETTLEMENT_FIRST_VERSION};
      return {status:'PAPER_SELL',notice:why,ticker:pos.ticker};
     }
    }
   }
-  risk(s,now);
+  risk(s,now,mainSoftRiskRoom);
   return {status:'HOLD',notice:'Paper position open; waiting for fresh valid bid, exit or official settlement',
    ticker:s.open?.ticker};
  }
- const r=risk(s,now);
+ const r=risk(s,now,mainSoftRiskRoom);
  if(!s.armed)return {status:'DISABLED',notice:'Settlement-first paper trading disabled'};
  if(!r.canEnter)return {status:'WATCH',notice:'Daily $20 hard-risk pause'};
  if((s.pending||[]).length>=4)return {status:'WATCH',notice:'Too many unresolved simulated settlements'};
@@ -217,7 +226,43 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
  });
  if(!entryConfidence)return {status:'WATCH',
   notice:'Buy-confidence inputs unavailable; no paper entry'};
+ // MAIN supplies this optional callback only when its explicit active S/R
+ // policy is enabled. Research callers and all existing exit paths omit it.
+ // The assessment runs after all existing eligibility checks and BEFORE
+ // forecast creation, cash debit, or blocking this contract.
+ let mainSupportResistanceEntry=null;
+ if(mainSrEntryAssessment!==null){
+  try{
+   mainSupportResistanceEntry=mainSrEntryAssessment(d);
+   if(!mainSupportResistanceEntry||
+    mainSupportResistanceEntry.version!=='V4-MAIN-U3-ACTIVE-20261205-v1'||
+    mainSupportResistanceEntry.mode!=='ACTIVE_ENTRY_PROTECTION'||
+    mainSupportResistanceEntry.ticker!==active.ticker||
+    mainSupportResistanceEntry.side!==d.side||
+    mainSupportResistanceEntry.at!==now||
+    typeof mainSupportResistanceEntry.blockEntry!=='boolean'||
+    mainSupportResistanceEntry.decisionEffect!==mainSupportResistanceEntry.blockEntry||
+    typeof mainSupportResistanceEntry.reason!=='string')
+    throw Error('Invalid MAIN S/R assessment');
+  }catch{
+   mainSupportResistanceEntry={version:'V4-MAIN-U3-ACTIVE-20261205-v1',
+    mode:'ACTIVE_ENTRY_PROTECTION',ticker:active.ticker,side:d.side,at:now,
+    blockEntry:true,decisionEffect:true,reason:'MAIN_SR_ENTRY_EVALUATION_ERROR'};
+  }
+  s.lastV4SettlementDecision={...s.lastV4SettlementDecision,
+   mainSupportResistanceEntry};
+  if(mainSupportResistanceEntry.blockEntry){
+   const reason=mainSupportResistanceEntry.reason;
+   s.lastV4SettlementDecision={...s.lastV4SettlementDecision,status:'WATCH',reason};
+   if(s.window){s.window.reason=reason;
+    if(s.window.lastWatch!==reason){note(s,now,'WATCH',reason,active.ticker);
+     s.window.lastWatch=reason;}}
+   return {status:'WATCH',notice:'PASS / WATCH: '+reason,
+    candidate:{...d,status:'WATCH',reason,mainSupportResistanceEntry}};
+  }
+ }
  const pos={ticker:active.ticker,side:d.side,qty,entry:d.ask,entryFee,
+  ...(mainSupportResistanceEntry?{mainSupportResistanceEntry}:{}),
   cost,time:now,target:d.target,indexValue:d.indexValue,
   indexSourceAt:d.indexSourceAt,closeTime:active.close_time,
   strategy:'V4_SETTLEMENT_FIRST',strategyVersion:SETTLEMENT_FIRST_VERSION,
@@ -261,7 +306,7 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
    breakEven:checked.breakEven,calibratedProbability:null},
   confidenceVersion:entryConfidence.version,
   entryStrategyProfile:profile};
- risk(s,now);
+ risk(s,now,mainSoftRiskRoom);
  return {status:'PAPER_BUY',notice:'Experimental settlement-first paper '+d.side+
   ' × '+qty+' @ '+d.ask.toFixed(4)+'; $'+cost.toFixed(2)+' with fees; '+
   'BUY confidence '+entryConfidence.value+'/100 (not win probability)',

@@ -50,24 +50,26 @@ export function entryBudget(cash, riskPercent = PAPER_POLICY.defaultRiskPercent,
 // misrepresented as realized outcomes.
 export function assessDailyRisk({
   initial, realizedToday=0, openLoss=0, pendingExposure=0, previousMode='NORMAL',
-  softGuardEnabled=true
+  softGuardEnabled=true,softLossFraction=PAPER_POLICY.dailySoftLossFraction
 }) {
   if (![initial,realizedToday,openLoss,pendingExposure].every(Number.isFinite) ||
-      initial <= 0 || pendingExposure < 0)
+      initial <= 0 || pendingExposure < 0 ||
+      !Number.isFinite(softLossFraction)||softLossFraction<=0||
+      softLossFraction>=PAPER_POLICY.dailyHardLossFraction)
     return {mode:'HARD',canEnter:false,netRiskPnl:null,reason:'Risk data unavailable'};
   const negativeOpen=Math.min(0,openLoss);
   const netRiskPnl=realizedToday+negativeOpen-pendingExposure;
   const hard=netRiskPnl<=-initial*PAPER_POLICY.dailyHardLossFraction||
     previousMode==='HARD';
   const soft=softGuardEnabled!==false && (hard||
-    netRiskPnl<=-initial*PAPER_POLICY.dailySoftLossFraction||
+    netRiskPnl<=-initial*softLossFraction||
     previousMode==='SOFT');
   const mode=hard?'HARD':soft?'SOFT':'NORMAL';
   return {mode,canEnter:mode!=='HARD',netRiskPnl,
     softGuardEnabled:softGuardEnabled!==false,
-    softThresholdExceeded:netRiskPnl<=-initial*PAPER_POLICY.dailySoftLossFraction,
+    softThresholdExceeded:netRiskPnl<=-initial*softLossFraction,
     realizedToday,openLoss:negativeOpen,pendingExposure,
-    softLoss:initial*PAPER_POLICY.dailySoftLossFraction,
+    softLoss:initial*softLossFraction,
     hardLoss:initial*PAPER_POLICY.dailyHardLossFraction,
     maxStake:mode==='SOFT'?PAPER_POLICY.softMaxStakeIncludingFees:
       mode==='HARD'?0:PAPER_POLICY.maxStakeIncludingFees};

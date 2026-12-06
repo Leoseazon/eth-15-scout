@@ -58,12 +58,13 @@ function confirmedSwings(data){
  }
  return {hi,lo};
 }
-function clusteredZones(points,halfWidth){
+function clusteredZones(points,halfWidth,strict=false){
  const sorted=[...points].sort((a,b)=>a.value-b.value);
  const groups=[];
  for(const p of sorted){
   const g=groups.at(-1);
-  if(g&&Math.abs(p.value-g.center)<=halfWidth){
+  if(g&&Math.abs(p.value-g.center)<=halfWidth&&
+   (!strict||p.value-g.points[0].value<=halfWidth)){
    // Avoid classifying adjacent swing noise as independent repeat touches.
    if(g.points.every(v=>Math.abs(v.index-p.index)>=3)){
     g.points.push(p);g.center=g.points.reduce((s,x)=>s+x.value,0)/g.points.length;
@@ -72,7 +73,8 @@ function clusteredZones(points,halfWidth){
  }
  return groups.filter(g=>g.points.length>=2).map(g=>({
   center:g.center,lower:g.center-halfWidth,upper:g.center+halfWidth,
-  touches:g.points.length,
+  touches:g.points.length,points:g.points,
+  firstConfirmedAt:Math.min(...g.points.map(x=>x.confirmedAt)),
   lastConfirmedAt:Math.max(...g.points.map(x=>x.confirmedAt)),
   strength:g.points.length>=3?'MULTI_TOUCH':'CONFIRMED_TWO_TOUCH'
  }));
@@ -159,4 +161,120 @@ export function observeMainSupportResistance({
   observedBasis:round(basis),basisLimit:round(basisLimit),
   suggestedEntryCaution:{UP:up,DOWN:down},
   reason:'OBSERVATION_ONLY_NO_MAIN_ENTRY_OR_EXIT_EFFECT'};
+}
+
+/* MAIN Update 3 active extension. Existing observer remains a historical
+ * diagnostic; this is a distinct, causal candidate-only entry safeguard.
+ * Thresholds are conservative engineering hypotheses, not fitted win odds.
+ */
+export const MAIN_SR_ENTRY_VERSION='V4-MAIN-U3-ACTIVE-20261205-v1';
+const ACTIVE_MODE='ACTIVE_ENTRY_PROTECTION';
+const receipt=(now,ticker,side,reason,extra={})=>({
+ version:MAIN_SR_ENTRY_VERSION,mode:ACTIVE_MODE,at:now,ticker,side,
+ blockEntry:false,decisionEffect:false,reason,...extra
+});
+function recentClosedOnePair(rows,now){
+ if(!Array.isArray(rows)||rows.length<2)return null;
+ const pair=rows.slice(-2).map(r=>({t:Number(r?.[0]),o:Number(r?.[1]),
+  h:Number(r?.[2]),l:Number(r?.[3]),c:Number(r?.[4])}));
+ if(pair.some(b=>![b.t,b.o,b.h,b.l,b.c].every(isNum)||
+  !Number.isSafeInteger(b.t)||b.t<=0||b.t%60!==0||b.l<=0||
+  b.l>Math.min(b.o,b.c)||b.h<Math.max(b.o,b.c)))return null;
+ if(pair[1].t-pair[0].t!==60||
+  (pair[1].t+60)*1000!==Math.floor(now/60000)*60000)return null;
+ return pair;
+}
+function lastBreakAt(z,data,side,buffer){
+ let count=0,brokenAt=null;
+ for(const b of data){
+  if(b.t*1000<z.firstConfirmedAt)continue;
+  const beyond=side==='UP'?b.c>z.upper+buffer:b.c<z.lower-buffer;
+  count=beyond?count+1:0;
+  if(count>=2)brokenAt=(b.t+300)*1000;
+ }
+ return brokenAt;
+}
+function activeZones(points,data,side,halfWidth,buffer){
+ // Strict grouping bounds the entire pivot-price range. A structural
+ // break resets the touch count; only newly formed pivots can rebuild it.
+ const pending=clusteredZones(points,halfWidth,true),valid=[];
+ while(pending.length){
+  const z=pending.pop(),brokenAt=lastBreakAt(z,data,side,buffer);
+  if(brokenAt===null){valid.push(z);continue}
+  const later=z.points.filter(p=>data[p.index].t*1000>=brokenAt);
+  if(later.length>=2&&later.length<z.points.length)
+   pending.push(...clusteredZones(later,halfWidth,true));
+ }
+ return valid;
+}
+function rejected(z,pair,spot,side,buffer){
+ const [a,b]=pair;
+ // Touch and subsequent adverse close must both occur AFTER confirmation.
+ if(a.t*1000<z.lastConfirmedAt)return false;
+ const touched=a.h>=z.lower&&a.l<=z.upper;
+ if(!touched)return false;
+ return side==='UP'?
+  a.o<=z.upper+buffer&&b.c<z.lower-buffer&&b.c<a.c&&spot<z.lower-buffer:
+  a.o>=z.lower-buffer&&b.c>z.upper+buffer&&b.c>a.c&&spot>z.upper+buffer;
+}
+export function assessMainSupportResistanceEntry({
+ closedFive,closedOne,now,spot,spotFetchedAfter,index,target,oneSd,side,ticker
+}={}){
+ const out=(reason,extra)=>receipt(now,ticker,side,reason,extra);
+ if(!Number.isSafeInteger(now)||now<=0||
+  !/^KXETH15M-/.test(ticker||'')||!['UP','DOWN'].includes(side))
+  return out('SR_INVALID_CANDIDATE_IDENTITY');
+ if(index?.indexId!=='ETHUSD_RTI'||index.validValuesVerified!==true||
+  !isNum(index.price)||index.price<=0||!Number.isSafeInteger(index.sourceAt)||
+  index.sourceAt>now||now-index.sourceAt>15000||!isNum(target)||target<=0)
+  return out('SR_OFFICIAL_TARGET_UNAVAILABLE');
+ // spotFetchedAfter is the current network batch START, a conservative
+ // upper bound on receipt age, not an exchange event timestamp.
+ if(!isNum(spot)||spot<=0||!isNum(oneSd)||oneSd<=0||
+  !Number.isSafeInteger(spotFetchedAfter)||spotFetchedAfter>now||
+  now-spotFetchedAfter>15000)return out('SR_SPOT_CONTEXT_UNAVAILABLE');
+ const v=validateClosed5m(closedFive,now);
+ if(v.reason)return out(v.reason);
+ if(v.lastClosedAt!==Math.floor(now/300000)*300000)
+  return out('SR_LATEST_CLOSED_5M_UNAVAILABLE');
+ const pair=recentClosedOnePair(closedOne,now);
+ if(!pair)return out('SR_LATEST_CLOSED_1M_UNAVAILABLE');
+ const atr=wilderAtr14(v.data);
+ if(atr===null)return out('ATR14_UNAVAILABLE');
+ const basis=index.price-spot;
+ const basisLimit=Math.max(3,4*oneSd);
+ if(Math.abs(basis)>basisLimit)return out('SR_KRAKEN_RTI_BASIS_WIDE');
+ const halfWidth=Math.max(.4,Math.min(
+  Math.max(.35*atr,v.data.at(-1).c*.0002),v.data.at(-1).c*.0014));
+ const buffer=Math.max(.10,atr*.10);
+ // Translate strike into Kraken coordinates only for context. Include
+ // a conservative extra separation margin for basis uncertainty.
+ const uncertainty=Math.max(buffer,Math.abs(basis));
+ const targetOnKraken=target-basis;
+ const sign=side==='UP'?1:-1;
+ const margin=sign*(index.price-target);
+ const pivots=confirmedSwings(v.data);
+ const zones=activeZones(side==='UP'?pivots.hi:pivots.lo,v.data,side,halfWidth,buffer);
+ const base={source:'KRAKEN_CLOSED_5M_AND_1M_CONTEXT_NOT_SETTLEMENT',
+  target,officialIndex:index.price,indexSourceAt:index.sourceAt,
+  spot,spotFetchedAfter,basis,estimatedTargetOnKraken:targetOnKraken,
+  basisUncertaintyMargin:uncertainty,atr14:atr,zoneHalfWidth:halfWidth,
+  lastFiveClosedAt:v.lastClosedAt,lastOneClosedAt:(pair[1].t+60)*1000,
+  signedTargetMargin:margin,zoneCount:zones.length};
+ const relevant=zones.filter(z=>{
+  if(!rejected(z,pair,spot,side,buffer))
+   return false;
+  const gap=side==='UP'?z.lower-spot:spot-z.upper;
+  if(gap<0||gap>atr)return false;
+  if(margin<0)return side==='UP'?
+    z.upper+uncertainty<targetOnKraken:z.lower-uncertainty>targetOnKraken;
+  return margin<=atr;
+ }).sort((a,b)=>side==='UP'?a.lower-b.lower:b.upper-a.upper);
+ if(!relevant.length)return out('SR_NO_CONFIRMED_RELEVANT_REJECTION',base);
+ const z=relevant[0];
+ return out(margin<0?'MAIN_SR_TARGET_CORRIDOR_REJECTION':
+  'MAIN_SR_FRAGILE_TARGET_MARGIN_REJECTION',{
+  ...base,barrier:simpleZone(z),rejectionTouchClosedAt:(pair[0].t+60)*1000,
+  rejectionFollowThroughClosedAt:(pair[1].t+60)*1000,
+  blockEntry:true,decisionEffect:true});
 }
