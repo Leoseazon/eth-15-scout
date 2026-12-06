@@ -35,6 +35,7 @@ const cls=(id,type)=>{const e=$(id);if(!e)return;e.classList.remove('success','w
 const trendStyle=t=>t==='UP'?'success':t==='DOWN'?'danger':'neutral';
 const regimeName=s=>s==='RISK_ON'?'Risk-on':s==='RISK_OFF'?'Risk-off':s==='MIXED'?'Mixed':'Unavailable';
 let token='',expiresAt=0,lastPayload=null,filter='ALL',tf='m5',busy=false,signingIn=false;
+let refreshController=null,archiveReadAt=0,lightViewer=false;
 let journalState={ready:false,anchor:null,offset:0,events:[],windows:[],totals:null};
 let researchState={ready:false,anchor:null,offset:0,rows:[],anchorTotal:0,currentTotal:0};
 function storeSession(result,remember){
@@ -63,6 +64,8 @@ function connectionVisible(show){
  $('sign-out').hidden=show;
 }
 function reset(message='You have signed out. Use your same username and password to sign in again.'){
+ if(refreshController)refreshController.abort();
+ refreshController=null;archiveReadAt=0;lightViewer=false;
  token='';expiresAt=0;lastPayload=null;busy=false;
  journalState={ready:false,anchor:null,offset:0,events:[],windows:[],totals:null};
  researchState={ready:false,anchor:null,offset:0,rows:[],anchorTotal:0,currentTotal:0};
@@ -111,25 +114,42 @@ async function load(){
  if(!token||busy)return;
  if(expiresAt<=Date.now()){reset('Your remembered session expired. Sign in again with your same username and password.');return}
  busy=true;txt('sync-label','Refreshing…');
+ const controller=new AbortController();refreshController=controller;
+ const timer=setTimeout(()=>controller.abort(),25000);
+ const requestToken=token;
+ const useLight=lightViewer&&lastPayload&&Date.now()-archiveReadAt<60000;
  try{
-  const response=await fetch(API,{mode:'cors',headers:{Authorization:'Bearer '+token},cache:'no-store'});
+  const response=await fetch(API+(useLight?'?detail=live':''),{mode:'cors',headers:{Authorization:'Bearer '+requestToken},cache:'no-store',signal:controller.signal});
+  if(refreshController!==controller||token!==requestToken)return;
   if(response.status===401){reset('Session expired. Please sign in again using your same username and password.');return}
   if(!response.ok)throw new Error(sanitizeErr(response));
   const result=await response.json();
+  if(refreshController!==controller||token!==requestToken)return;
   if(result.paperOnly!==true||result.readOnly!==true)throw new Error('Unexpected response from the read-only viewer.');
+  lightViewer=result.supportsLightRefresh===true;
+  if(result.archiveRefreshMode==='DEFERRED'&&lastPayload){
+   for(const key of ['quoteHistory','quoteHistoryAvailable','researchHistory','researchTotal','researchAnchor','researchAvailable',
+    'streamHistory','streamArchiveTotal','streamArchiveAnchor','streamAvailable','restBookHistory','restBookArchiveTotal','restBookArchiveAnchor','restBookAvailable'])
+    result[key]=lastPayload[key];
+   result.archiveObservedAt=lastPayload.archiveObservedAt||null;
+  }else{
+   archiveReadAt=Date.now();result.archiveObservedAt=result.receivedAt||null;
+  }
   synchronizeJournal(result);
   synchronizeResearch(result);
   if(window.ScoutSounds)window.ScoutSounds.observe(result.activity?.events||[]);
   lastPayload=result;connectionVisible(false);render(result);
  }catch(err){
-  const msg=err instanceof TypeError?'Unable to reach the V4 viewer. The Cloudflare gateway may not be deployed yet.':
+  if(refreshController!==controller||token!==requestToken)return;
+  const msg=err?.name==='AbortError'?'Viewer refresh timed out; previous display is not live.':
+   err instanceof TypeError?'Unable to reach the V4 viewer. The Cloudflare gateway may not be deployed yet.':
    String(err?.message||err);
   txt('sync-label','Connection issue');
   if(!lastPayload)connectionVisible(true);
   connectMessage(msg,true);
   document.dispatchEvent(new CustomEvent('v4:dashboard-error'));
   if(lastPayload)txt('updated-label','Last successful update '+ago(lastPayload.receivedAt)+' · retrying');
- }finally{busy=false}
+ }finally{clearTimeout(timer);if(refreshController===controller){refreshController=null;busy=false}}
 }
 function markTrend(id,t){txt(id,t==='UP'?'Uptrend':t==='DOWN'?'Downtrend':t==='NEUTRAL'?'Neutral':'Unavailable');cls(id,trendStyle(t))}
 function quote(v){const a=n(Number(v));return a===null||a<=0?'—':fmt(a*100,1)+'¢'}
@@ -347,7 +367,8 @@ function render(data){
  $('metric-risk').style.color=riskMode==='HARD'?'var(--red)':riskMode==='SOFT'?'var(--amber)':'var(--mint)';
  txt('mode-badge',s.armed&&s.monitoring?'● Paper simulation enabled':s.monitoring?'● Monitoring · paper paused':'● Monitoring stopped');
  cls('mode-badge',s.armed&&s.monitoring?'success':s.monitoring?'warning':'danger');
- txt('updated-label','Last refresh '+ct(data.receivedAt)+' CT · Engine '+ago(s.lastTick));
+ txt('updated-label','Last refresh '+ct(data.receivedAt)+' CT · Engine '+ago(s.lastTick)+
+  (data.archiveRefreshMode==='DEFERRED'?' · Research archives as of '+ct(data.archiveObservedAt)+' CT':''));
  txt('spot-price',n(m.spot)!==null?money(m.spot):'—');
  txt('market-feed-status',m?.freshness?.one&&m?.freshness?.five?'Kraken fresh':data.marketError?'Market unavailable':'Reference delayed');
  cls('market-feed-status',m?.freshness?.one&&m?.freshness?.five?'success':data.marketError?'warning':'neutral');
@@ -474,7 +495,9 @@ function render(data){
  riskMode==='SOFT'?(s.settlementPaperAllowed?
   'Soft $1.50 PAPER: target cushion, 3 aligned independent families, <=3c spread and 2x bid/ask depth.' :
   'Soft $1.50 legacy baseline: 7/7 checklist confirmations.') :
- 'Normal: max $3 per paper entry; at −$12 stricter rules begin, at −$20 new entries stop.');
+ 'Normal: max '+(n(risk.maxStake)!==null?money(risk.maxStake):'stake unverified')+
+ '; SOFT at '+(n(risk.softLoss)!==null?money(-risk.softLoss):'unverified')+
+ '; HARD at '+(n(risk.hardLoss)!==null?money(-risk.hardLoss):'unverified')+'.');
  renderLiveAction(data);
  document.dispatchEvent(new CustomEvent('v4:dashboard-health',{detail:data}));
  txt('v4-stage-note',s.settlementPaperAllowed===true?
