@@ -12,8 +12,8 @@
 <link rel="stylesheet" href="./feed-diagnostics.css">
 <script src="./sounds.js" defer></script>
 <script src="./stop-postmortem.js" defer></script>
-<script src="./health-model.js?v=20261205-policy" defer></script>
-<script src="./app.js?v=20261205-policy" defer></script>
+<script src="./health-model.js?v=20261206-sr" defer></script>
+<script src="./app.js?v=20261206-sr" defer></script>
 <script src="./decision-audit-export.js" defer></script>
 <script src="./cf-ws-probe-ui.js" defer></script>
 <script src="./storage-inventory-ui.js" defer></script>
@@ -118,7 +118,7 @@
    <div class="metric"><span class="metric-label">System monitoring</span><span class="metric-value" id="metric-monitor">—</span><span class="metric-hint" id="metric-monitor-note">Waiting for live data</span></div>
    <div class="metric"><span class="metric-label">Paper simulation</span><span class="metric-value" id="metric-arm">—</span><span class="metric-hint">Never places real orders</span></div>
    <div class="metric"><span class="metric-label">Current market</span><span class="metric-value compact" id="metric-market">—</span><span class="metric-hint">Kalshi ETH 15-minute</span></div>
-   <div class="metric"><span class="metric-label">Daily risk mode</span><span class="metric-value" id="metric-risk">—</span><span class="metric-hint">12% soft · 20% hard</span></div>
+   <div class="metric"><span class="metric-label">Daily risk mode</span><span class="metric-value" id="metric-risk">—</span><span class="metric-hint" id="metric-risk-thresholds">Thresholds unverified</span></div>
    <div class="metric"><span class="metric-label">Last engine tick</span><span class="metric-value" id="metric-age">—</span><span class="metric-hint" id="metric-feed">Data freshness unknown</span></div>
   </div>
  </section>
@@ -229,12 +229,13 @@
    <div class="signal-section"><div class="section-strip"><span>01 · Engine decision context</span><small>COMPLETED CANDLES</small></div>
     <div class="signal-row"><div><strong>5-minute trend</strong><small>Active model context; closed 5m trend</small></div><span id="sig-5m" class="value-pill neutral">—</span></div>
     <div class="signal-row"><div><strong>3-minute structure</strong><small>Active model context; closed candles</small></div><span id="sig-3m" class="value-pill neutral">—</span></div>
-    <div class="signal-row"><div><strong>Support / resistance policy</strong><small id="sig-sr-assessment">No verified current assessment</small></div><span id="sig-sr-policy" class="value-pill neutral">Unverified</span></div>
+    <div class="signal-row"><div><strong>MAIN active support / resistance</strong><small id="sig-sr-assessment">No verified current assessment</small></div><span id="sig-sr-policy" class="value-pill neutral">Unverified</span></div>
+    <div class="signal-row"><div><strong>Active support zone</strong><small id="sig-sr-support-note">No current policy zone reported</small></div><span id="sig-sr-support" class="signal-number">—</span></div>
+    <div class="signal-row"><div><strong>Active resistance zone</strong><small id="sig-sr-resistance-note">No current policy zone reported</small></div><span id="sig-sr-resistance" class="signal-number">—</span></div>
     <div class="signal-row"><div><strong>EMA 21 / EMA 50</strong><small>Active 5m model alignment</small></div><span id="sig-emas" class="value-pill neutral">—</span></div>
     <div class="signal-row"><div><strong>RSI 14</strong><small>Active 5m model momentum</small></div><span id="sig-rsi" class="signal-number">—</span></div>
    </div>
    <div class="signal-section"><div class="section-strip secondary"><span>02 · Reference indicators</span><small>DISPLAY / RESEARCH</small></div>
-    <div class="signal-row"><div><strong>S/R chart levels</strong><small>Reference levels; not the active policy zones</small></div><span id="sig-levels" class="signal-number">—</span></div>
     <div class="signal-row"><div><strong>Rolling volume-weighted price</strong><small>Display only; up to 96 closed 5m candles, not session VWAP</small></div><span id="sig-vwap" class="signal-number">—</span></div>
     <div class="signal-row"><div><strong>Bollinger Bands (20, 2)</strong><small>Reference only; 3-minute position</small></div><span id="sig-bands" class="value-pill neutral">—</span></div>
     <div class="signal-row"><div><strong>Accumulation / Distribution</strong><small>Reference only; 3-minute volume pressure</small></div><span id="sig-ad" class="value-pill neutral">—</span></div>

@@ -135,7 +135,44 @@ test('runtime risk thresholds and utilization are never hardcoded',()=>{
  const html=read('index.html'),app=read('app.js');
  assert.ok(!html.includes('Reference only; not a V4 BUY gate'));assert.ok(!html.includes('−12% · −$12'));
  assert.ok(!app.includes('3 aligned independent families'));assert.ok(!app.includes('-risk.netRiskPnl/20'));
- for(const id of ['sig-sr-policy','sig-sr-assessment','sig-levels','risk-soft-threshold','risk-hard-threshold']){
+ for(const id of ['sig-sr-policy','sig-sr-assessment','risk-soft-threshold','risk-hard-threshold','metric-risk-thresholds']){
   assert.equal(html.split('id="'+id+'"').length,2);assert.ok(app.includes("'"+id+"'"));
  }
+});
+
+test('display real active policy receipt zones only, never reference S/R',()=>{
+ const d=fixture(),version='V4-MAIN-U3-ACTIVE-20261205-v1',mode='ACTIVE_ENTRY_PROTECTION';
+ d.market={primary:{five:{support:{center:100},resistance:{center:200}}}};
+ const a={version,mode,ticker,side:'DOWN',at:T-8254,blockEntry:true,decisionEffect:true,
+  reason:'MAIN_SR_TARGET_CORRIDOR_REJECTION',spot:1390,barrier:{lower:1385,center:1386,upper:1387,touches:2,lastConfirmedAt:T-600000}};
+ d.status.mainSupportResistancePolicy={version,mode,latest:a};
+ const get=()=>ctx.V4HealthModel.srPolicy(d,T);
+ assert.equal(get().zone.center,1386);assert.equal(get().zone.distance,3);
+ a.side='UP';a.spot=1383;assert.equal(get().zone.distance,2);
+ a.barrier.touches=1;assert.equal(get().zone,null);a.barrier.touches=2;
+ a.barrier.lastConfirmedAt=T;assert.equal(get().zone,null);a.barrier.lastConfirmedAt=T-600000;
+ a.blockEntry=false;a.decisionEffect=false;assert.equal(get().zone,null);
+ a.blockEntry=true;a.decisionEffect=true;a.ticker='OTHER';assert.equal(get().zone,undefined);
+ a.ticker=ticker;a.at=T-46000;assert.equal(get().zone,undefined);
+ assert.equal(ctx.V4HealthModel.srPolicy(d,T+65000).zone,undefined);
+ delete d.status.mainSupportResistancePolicy;assert.equal(get().zone,undefined);
+});
+test('actual policy/risk renderer clears unavailable zones and uses runtime summary',()=>{
+ const s=read('app.js'),fn=s.slice(s.indexOf('function renderPolicyAndThresholds('),s.indexOf('function render(data)'));
+ const values={},fake=vm.createContext({V4HealthModel:ctx.V4HealthModel,txt:(id,v)=>values[id]=v,
+  cls:()=>{},money:n=>'$'+n.toFixed(2),ct:()=> '00:32:00',$:()=>null});
+ vm.runInContext(fn,fake);
+ const d=fixture();d.status.initial=100;d.status.dailyRisk={softLoss:16,hardLoss:20};
+ const version='V4-MAIN-U3-ACTIVE-20261205-v1',mode='ACTIVE_ENTRY_PROTECTION';
+ d.status.mainSupportResistancePolicy={version,mode,latest:{version,mode,ticker,side:'UP',at:T-8254,
+  reason:'MAIN_SR_FRAGILE_TARGET_MARGIN_REJECTION',blockEntry:true,decisionEffect:true,spot:1390,
+  barrier:{lower:1391,center:1392,upper:1393,touches:3,lastConfirmedAt:T-600000}}};
+ fake.renderPolicyAndThresholds(d,T);
+ assert.equal(values['metric-risk-thresholds'],'16% soft · 20% hard');
+ assert.equal(values['sig-sr-resistance'],'$1391.00 – $1393.00');assert.equal(values['sig-sr-support'],'—');
+ fake.renderPolicyAndThresholds(null,T);
+ assert.equal(values['sig-sr-resistance'],'—');assert.equal(values['metric-risk-thresholds'],'soft unverified · hard unverified');
+ const html=read('index.html');assert.ok(!html.includes('12% soft · 20% hard'));assert.ok(!html.includes('id="sig-levels"'));
+ for(const id of ['sig-sr-support','sig-sr-resistance','sig-sr-support-note','sig-sr-resistance-note'])
+  assert.equal(html.split('id="'+id+'"').length,2);
 });

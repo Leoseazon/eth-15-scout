@@ -64,8 +64,19 @@
      !['UP','DOWN'].includes(a.side)||!valid(a.at)||now-a.at< -5000||now-a.at>45000||
      typeof a.blockEntry!=='boolean'||a.decisionEffect!==a.blockEntry||
      typeof a.reason!=='string'||!a.reason)return base;
+  // Only the actual MAIN receipt can supply a blocking zone. General chart
+  // levels, historical observer levels and nonblocking receipts cannot.
+  const z=a.barrier;
+  const positive=x=>typeof x==='number'&&Number.isFinite(x)&&x>0;
+  const validZone=a.blockEntry===true&&
+   ['MAIN_SR_TARGET_CORRIDOR_REJECTION','MAIN_SR_FRAGILE_TARGET_MARGIN_REJECTION'].includes(a.reason)&&
+   z&&positive(z.lower)&&positive(z.center)&&positive(z.upper)&&
+   z.lower<=z.center&&z.center<=z.upper&&Number.isSafeInteger(z.touches)&&z.touches>=2&&
+   valid(z.lastConfirmedAt)&&z.lastConfirmedAt<=a.at;
+  const zone=validZone?{lower:z.lower,center:z.center,upper:z.upper,touches:z.touches,
+   side:a.side,at:a.at,distance:positive(a.spot)?Math.max(0,a.side==='UP'?z.lower-a.spot:a.spot-z.upper):null}:null;
   return {...base,detail:(a.blockEntry?'WATCH · ':'No S/R block · ')+a.side+' · '+a.reason.replace(/_/g,' ').slice(0,120),
-   style:a.blockEntry?'warning':'success'};
+   style:a.blockEntry?'warning':'success',zone};
  }
  function riskThresholds(data,now){
   const s=data?.status||{},r=s.dailyRisk||{},t=timing(data,now);
