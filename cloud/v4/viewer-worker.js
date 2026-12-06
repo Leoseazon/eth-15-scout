@@ -226,15 +226,30 @@ export default {
     }catch{}
     return null;
    }
+   // Optional live mode retains all current account, trade, event and market
+   // fields. Only the four historical archive pages are deferred. Older
+   // clients still get the original full response without a query parameter.
+   const detail=new URL(req.url).searchParams.get('detail');
+   if(detail!==null&&detail!=='live')
+    return respond({error:'Invalid dashboard detail'},400,origin);
+   const light=detail==='live';
+   let statusReadStartedAt=null,statusReadCompletedAt=null;
+   const readStatus=async()=>{
+    statusReadStartedAt=Date.now();
+    try{return await readEngine('/v1/status')}
+    finally{statusReadCompletedAt=Date.now()}
+   };
    const [status,records]=await Promise.all([
-    readEngine('/v1/status'),readEngine('/v1/history')
+    readStatus(),readEngine('/v1/history')
    ]);
    if(!status||!records)return respond({error:'V4 engine read unavailable',
     failedReads:[...(!status?['status']:[]),...(!records?['history']:[])]},502,origin);
    const [journalData,quoteData,researchData,streamData,restBookData]=await Promise.all([
-    readEngine('/v1/journal?limit=70&offset=0'),readEngine('/v1/quotes?limit=240'),
-    readEngine('/v1/research?limit=28&offset=0'),readEngine('/v1/stream?limit=100'),
-    readEngine('/v1/rest-book?limit=100')
+    readEngine('/v1/journal?limit=70&offset=0'),
+    light?null:readEngine('/v1/quotes?limit=240'),
+    light?null:readEngine('/v1/research?limit=28&offset=0'),
+    light?null:readEngine('/v1/stream?limit=100'),
+    light?null:readEngine('/v1/rest-book?limit=100')
    ]);
    // Market context is independent of the bot tick: errors do not prevent
    // account and paper history from loading.
@@ -297,7 +312,8 @@ export default {
    // Do not leak authentication details, secrets, host configuration, or
    // technical stack traces through the JSON payload.
    return respond({paperOnly:true,readOnly:true,version:'V4',
-    receivedAt:Date.now(),status,
+    receivedAt:Date.now(),statusReadStartedAt,statusReadCompletedAt,
+    supportsLightRefresh:true,archiveRefreshMode:light?'DEFERRED':'FULL',status,
     activity:{trades:records.trades||[],decisions:records.decisions||[],
       events:journalData?.events||[],pending:journalData?.pending||[],
       windows:journalData?.windows||status.recentWindows||[],
