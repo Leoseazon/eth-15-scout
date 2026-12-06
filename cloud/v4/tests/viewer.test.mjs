@@ -225,3 +225,39 @@ test('dashboard reports required read failures without exposing exception text',
  assert.equal(response.status,502);
  assert.deepEqual(await response.json(),{error:'V4 engine read unavailable',failedReads:['status']});
 });
+
+test('live dashboard is authenticated, GET-only, and reads exactly three core endpoints',async()=>{
+ const e=env(),seen=[];
+ e.SCOUT_V4.getByName=name=>{
+  assert.equal(name,'v4-single-paper-scout');
+  return {fetch:async url=>{
+   const path=new URL(url).pathname;seen.push(path);
+   if(path==='/v1/status')return Response.json({paperMode:'enabled',monitoring:true,armed:true,
+    cash:79.93,trades:498,lastTick:Date.now(),marketSnapshot:{asOf:Date.now(),candles:{m5:[{}]}}});
+   if(path==='/v1/history')return Response.json({trades:[{ticker:'historical',pnl:.21}],decisions:[]});
+   if(path==='/v1/journal')return Response.json({events:[{id:'event1',type:'PAPER BUY'}],totals:{trades:498}});
+   return Response.json({items:[],ticks:[],quotes:[]});
+  }};
+ };
+ const {token}=await newSession(e.SCOUT_SESSION_SECRET,false);
+ const url='https://viewer.example/api/v4/dashboard?detail=live',headers={Authorization:'Bearer '+token,Origin:origin};
+ assert.equal((await view.fetch(new Request(url),e)).status,401);
+ assert.equal((await view.fetch(new Request(url,{method:'POST',headers}),e)).status,404);
+ assert.equal((await view.fetch(new Request(url.replace('live','unknown'),{headers}),e)).status,400);
+ assert.equal(seen.length,0);
+ const r=await view.fetch(new Request(url,{headers}),e);
+ assert.equal(r.status,200);const d=await r.json();
+ assert.deepEqual(seen.sort(),['/v1/history','/v1/journal','/v1/status']);
+ assert.equal(d.paperOnly,true);assert.equal(d.readOnly,true);
+ assert.equal(d.supportsLightRefresh,true);assert.equal(d.archiveRefreshMode,'DEFERRED');
+ assert.equal(d.status.cash,79.93);assert.equal(d.activity.trades[0].pnl,.21);
+ assert.equal(d.activity.events[0].type,'PAPER BUY');assert.equal(d.activity.journalAvailable,true);
+ assert.equal(d.researchAvailable,false);assert.equal(d.streamAvailable,false);
+ assert.ok(d.statusReadStartedAt<=d.statusReadCompletedAt&&d.statusReadCompletedAt<=d.receivedAt);
+ seen.length=0;
+ const full=await view.fetch(new Request(url.split('?')[0],{headers}),e);
+ assert.equal(full.status,200);const f=await full.json();
+ assert.equal(f.archiveRefreshMode,'FULL');assert.equal(seen.length,7);
+ assert.equal(f.status.cash,d.status.cash);assert.deepEqual(f.activity.trades,d.activity.trades);
+ assert.equal(f.streamAvailable,true);assert.equal(f.researchAvailable,true);
+});
