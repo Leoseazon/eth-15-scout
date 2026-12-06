@@ -160,3 +160,106 @@ export function observeMainSupportResistance({
   suggestedEntryCaution:{UP:up,DOWN:down},
   reason:'OBSERVATION_ONLY_NO_MAIN_ENTRY_OR_EXIT_EFFECT'};
 }
+
+/* MAIN Update 3 active extension. Existing observer remains a historical
+ * diagnostic; this is a distinct, causal candidate-only entry safeguard.
+ * Thresholds are conservative engineering hypotheses, not fitted win odds.
+ */
+export const MAIN_SR_ENTRY_VERSION='V4-MAIN-U3-ACTIVE-20261205-v1';
+const ACTIVE_MODE='ACTIVE_ENTRY_PROTECTION';
+const receipt=(now,ticker,side,reason,extra={})=>({
+ version:MAIN_SR_ENTRY_VERSION,mode:ACTIVE_MODE,at:now,ticker,side,
+ blockEntry:false,decisionEffect:false,reason,...extra
+});
+function recentClosedOnePair(rows,now){
+ if(!Array.isArray(rows)||rows.length<2)return null;
+ const pair=rows.slice(-2).map(r=>({t:Number(r?.[0]),o:Number(r?.[1]),
+  h:Number(r?.[2]),l:Number(r?.[3]),c:Number(r?.[4])}));
+ if(pair.some(b=>![b.t,b.o,b.h,b.l,b.c].every(isNum)||
+  !Number.isSafeInteger(b.t)||b.t<=0||b.t%60!==0||b.l<=0||
+  b.l>Math.min(b.o,b.c)||b.h<Math.max(b.o,b.c)))return null;
+ if(pair[1].t-pair[0].t!==60||
+  (pair[1].t+60)*1000!==Math.floor(now/60000)*60000)return null;
+ return pair;
+}
+function invalidated(z,data,side,buffer){
+ let count=0;
+ for(const b of data){
+  if(b.t*1000<z.lastConfirmedAt)continue;
+  const beyond=side==='UP'?b.c>z.upper+buffer:b.c<z.lower-buffer;
+  count=beyond?count+1:0;
+  if(count>=2)return true;
+ }
+ return false;
+}
+function rejected(z,pair,spot,side,buffer){
+ const [a,b]=pair;
+ // Touch and subsequent adverse close must both occur AFTER confirmation.
+ if(a.t*1000<z.lastConfirmedAt)return false;
+ const touched=a.h>=z.lower&&a.l<=z.upper;
+ if(!touched)return false;
+ return side==='UP'?
+  a.o<=z.upper+buffer&&b.c<z.lower-buffer&&b.c<a.c&&spot<z.lower-buffer:
+  a.o>=z.lower-buffer&&b.c>z.upper+buffer&&b.c>a.c&&spot>z.upper+buffer;
+}
+export function assessMainSupportResistanceEntry({
+ closedFive,closedOne,now,spot,spotFetchedAfter,index,target,oneSd,side,ticker
+}={}){
+ const out=(reason,extra)=>receipt(now,ticker,side,reason,extra);
+ if(!Number.isSafeInteger(now)||now<=0||
+  !/^KXETH15M-/.test(ticker||'')||!['UP','DOWN'].includes(side))
+  return out('SR_INVALID_CANDIDATE_IDENTITY');
+ if(index?.indexId!=='ETHUSD_RTI'||index.validValuesVerified!==true||
+  !isNum(index.price)||index.price<=0||!Number.isSafeInteger(index.sourceAt)||
+  index.sourceAt>now||now-index.sourceAt>15000||!isNum(target)||target<=0)
+  return out('SR_OFFICIAL_TARGET_UNAVAILABLE');
+ // spotFetchedAfter is the current network batch START, a conservative
+ // upper bound on receipt age, not an exchange event timestamp.
+ if(!isNum(spot)||spot<=0||!isNum(oneSd)||oneSd<=0||
+  !Number.isSafeInteger(spotFetchedAfter)||spotFetchedAfter>now||
+  now-spotFetchedAfter>15000)return out('SR_SPOT_CONTEXT_UNAVAILABLE');
+ const v=validateClosed5m(closedFive,now);
+ if(v.reason)return out(v.reason);
+ if(v.lastClosedAt!==Math.floor(now/300000)*300000)
+  return out('SR_LATEST_CLOSED_5M_UNAVAILABLE');
+ const pair=recentClosedOnePair(closedOne,now);
+ if(!pair)return out('SR_LATEST_CLOSED_1M_UNAVAILABLE');
+ const atr=wilderAtr14(v.data);
+ if(atr===null)return out('ATR14_UNAVAILABLE');
+ const basis=index.price-spot;
+ const basisLimit=Math.max(3,4*oneSd);
+ if(Math.abs(basis)>basisLimit)return out('SR_KRAKEN_RTI_BASIS_WIDE');
+ const halfWidth=Math.max(.4,Math.min(
+  Math.max(.35*atr,v.data.at(-1).c*.0002),v.data.at(-1).c*.0014));
+ const buffer=Math.max(.10,atr*.10);
+ // Translate strike into Kraken coordinates only for context. Include
+ // a conservative extra separation margin for basis uncertainty.
+ const uncertainty=Math.max(buffer,Math.abs(basis));
+ const targetOnKraken=target-basis;
+ const sign=side==='UP'?1:-1;
+ const margin=sign*(index.price-target);
+ const pivots=confirmedSwings(v.data);
+ const zones=clusteredZones(side==='UP'?pivots.hi:pivots.lo,halfWidth);
+ const base={source:'KRAKEN_CLOSED_5M_AND_1M_CONTEXT_NOT_SETTLEMENT',
+  target,officialIndex:index.price,indexSourceAt:index.sourceAt,
+  spot,spotFetchedAfter,basis,estimatedTargetOnKraken:targetOnKraken,
+  basisUncertaintyMargin:uncertainty,atr14:atr,zoneHalfWidth:halfWidth,
+  lastFiveClosedAt:v.lastClosedAt,lastOneClosedAt:(pair[1].t+60)*1000,
+  signedTargetMargin:margin,zoneCount:zones.length};
+ const relevant=zones.filter(z=>{
+  if(invalidated(z,v.data,side,buffer)||!rejected(z,pair,spot,side,buffer))
+   return false;
+  const gap=side==='UP'?z.lower-spot:spot-z.upper;
+  if(gap<0||gap>atr)return false;
+  if(margin<0)return side==='UP'?
+    z.upper+uncertainty<targetOnKraken:z.lower-uncertainty>targetOnKraken;
+  return margin<=atr;
+ }).sort((a,b)=>side==='UP'?a.lower-b.lower:b.upper-a.upper);
+ if(!relevant.length)return out('SR_NO_CONFIRMED_RELEVANT_REJECTION',base);
+ const z=relevant[0];
+ return out(margin<0?'MAIN_SR_TARGET_CORRIDOR_REJECTION':
+  'MAIN_SR_FRAGILE_TARGET_MARGIN_REJECTION',{
+  ...base,barrier:simpleZone(z),rejectionTouchClosedAt:(pair[0].t+60)*1000,
+  rejectionFollowThroughClosedAt:(pair[1].t+60)*1000,
+  blockEntry:true,decisionEffect:true});
+}

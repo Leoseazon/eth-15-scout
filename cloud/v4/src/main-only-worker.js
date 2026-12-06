@@ -31,7 +31,7 @@ import {mainAdminAuthorized,pauseMainFlat,MAIN_MAINTENANCE_PATH} from './main-ma
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
 import {ensureMainFundingTable,paperFundingSummary,previewMainPaperFunding,
   commitMainPaperFunding,PaperFundingRefusal} from './main-paper-funding.js';
-import {observeMainSupportResistance} from './main-support-resistance-shadow.js';
+import {observeMainSupportResistance,assessMainSupportResistanceEntry,MAIN_SR_ENTRY_VERSION} from './main-support-resistance-shadow.js';
 import {MAIN_PROFILE_VERSION,selectMainProfile,mainProfileIsSupported}
  from './main-strategy-profiles.js';
 import {assessMainDecisionCoherence,assessMainHeldExitCoherence}
@@ -476,6 +476,13 @@ export class ScoutEngineV4 extends DurableObject {
           defenseSession:this.mainDefenseSession(),
           profile:this.mainProfileName,
           priorOfficialIndex:s.lastVerifiedOfficialForProfile||null,
+          mainSrEntryAssessment:this.env.MAIN_SR_ENTRY_PROTECTION_ENABLED==='true'?
+            d=>assessMainSupportResistanceEntry({
+              closedFive:fresh?fiveCandles:[],closedOne:oneCandles,now:decisionAt,
+              spot:feedChecks.krakenTicker?.ok===true?tickerSpot:null,
+              spotFetchedAfter:now,index,target:d.target,oneSd:one?.sd,
+              side:d.side,ticker:market?.ticker
+            }):null,
           onPrediction:pos=>{s.pendingPredictionToCommit=pos}});
       }catch{
         // Fail closed and send a sanitized code to the existing red health strip.
@@ -911,6 +918,10 @@ export class ScoutEngineV4 extends DurableObject {
         lastWindowScanError:s.lastWindowScanError||null,
         marketSnapshot:s.marketSnapshot||null,
         mainSupportResistanceShadow:s.mainSupportResistanceShadow||null,
+        mainSupportResistancePolicy:{version:MAIN_SR_ENTRY_VERSION,
+          mode:this.env.MAIN_SR_ENTRY_PROTECTION_ENABLED==='true'?
+            'ACTIVE_ENTRY_PROTECTION':'SHADOW_ONLY',
+          latest:s.lastV4SettlementDecision?.mainSupportResistanceEntry||null},
         settlementPhase:settlementClockPhase(
           s.marketSnapshot?.contract?.close_time||s.open?.closeTime||'',Date.now()),
         officialSettlementIndexAvailable:!!s.lastOfficialIndexCheck?.fresh&&

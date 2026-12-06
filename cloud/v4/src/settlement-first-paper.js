@@ -60,7 +60,7 @@ function closeEarly(s,pos,book,bid,why,now){
 }
 export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
  now=Date.now(),onPrediction=null,profile='CONSERVATIVE',
- priorOfficialIndex=null,defenseSession=null}={}){
+ priorOfficialIndex=null,defenseSession=null,mainSrEntryAssessment=null}={}){
  if(!s||typeof s!=='object')throw TypeError('Missing paper state');
  s.blocked??=[];s.pending??=[];s.trades??=[];s.decisions??=[];s.events??=[];
  const active=market&&/^KXETH15M-/.test(market.ticker||'')?market:null;
@@ -217,7 +217,42 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
  });
  if(!entryConfidence)return {status:'WATCH',
   notice:'Buy-confidence inputs unavailable; no paper entry'};
+ // MAIN supplies this optional callback only when its explicit active S/R
+ // policy is enabled. Research callers and all existing exit paths omit it.
+ // The assessment runs after all existing eligibility checks and BEFORE
+ // forecast creation, cash debit, or blocking this contract.
+ let mainSupportResistanceEntry=null;
+ if(mainSrEntryAssessment!==null){
+  try{
+   mainSupportResistanceEntry=mainSrEntryAssessment(d);
+   if(!mainSupportResistanceEntry||
+    mainSupportResistanceEntry.mode!=='ACTIVE_ENTRY_PROTECTION'||
+    mainSupportResistanceEntry.ticker!==active.ticker||
+    mainSupportResistanceEntry.side!==d.side||
+    mainSupportResistanceEntry.at!==now||
+    typeof mainSupportResistanceEntry.blockEntry!=='boolean'||
+    mainSupportResistanceEntry.decisionEffect!==mainSupportResistanceEntry.blockEntry||
+    typeof mainSupportResistanceEntry.reason!=='string')
+    throw Error('Invalid MAIN S/R assessment');
+  }catch{
+   mainSupportResistanceEntry={version:'V4-MAIN-U3-ACTIVE-20261205-v1',
+    mode:'ACTIVE_ENTRY_PROTECTION',ticker:active.ticker,side:d.side,at:now,
+    blockEntry:true,decisionEffect:true,reason:'MAIN_SR_ENTRY_EVALUATION_ERROR'};
+  }
+  s.lastV4SettlementDecision={...s.lastV4SettlementDecision,
+   mainSupportResistanceEntry};
+  if(mainSupportResistanceEntry.blockEntry){
+   const reason=mainSupportResistanceEntry.reason;
+   s.lastV4SettlementDecision={...s.lastV4SettlementDecision,status:'WATCH',reason};
+   if(s.window){s.window.reason=reason;
+    if(s.window.lastWatch!==reason){note(s,now,'WATCH',reason,active.ticker);
+     s.window.lastWatch=reason;}}
+   return {status:'WATCH',notice:'PASS / WATCH: '+reason,
+    candidate:{...d,status:'WATCH',reason,mainSupportResistanceEntry}};
+  }
+ }
  const pos={ticker:active.ticker,side:d.side,qty,entry:d.ask,entryFee,
+  ...(mainSupportResistanceEntry?{mainSupportResistanceEntry}:{}),
   cost,time:now,target:d.target,indexValue:d.indexValue,
   indexSourceAt:d.indexSourceAt,closeTime:active.close_time,
   strategy:'V4_SETTLEMENT_FIRST',strategyVersion:SETTLEMENT_FIRST_VERSION,
