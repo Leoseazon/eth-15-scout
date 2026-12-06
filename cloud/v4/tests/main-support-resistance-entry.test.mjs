@@ -71,3 +71,10 @@ test('explicit MAIN opt-in only, shared paper guard before forecast/debit, no fa
  assert.ok(paper.indexOf('if(mainSrEntryAssessment!==null)')<paper.indexOf('onPrediction(pos)'));
  assert.ok(worker.includes('decision:s.lastV4SettlementDecision||null'));
 });
+
+test('an old touch plus one new touch after a structural break is insufficient; two new touches can requalify',()=>{
+ const data=rows();for(const i of [50,51])data[i]=[START+i*300,109,109.1,108.9,109,109,50];
+ assert.equal(check({closedFive:data}).blockEntry,false);
+ data[70][2]=107.1;
+ assert.equal(check({closedFive:data}).blockEntry,true);
+});

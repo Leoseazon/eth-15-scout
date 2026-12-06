@@ -58,12 +58,13 @@ function confirmedSwings(data){
  }
  return {hi,lo};
 }
-function clusteredZones(points,halfWidth){
+function clusteredZones(points,halfWidth,strict=false){
  const sorted=[...points].sort((a,b)=>a.value-b.value);
  const groups=[];
  for(const p of sorted){
   const g=groups.at(-1);
-  if(g&&Math.abs(p.value-g.center)<=halfWidth){
+  if(g&&Math.abs(p.value-g.center)<=halfWidth&&
+   (!strict||p.value-g.points[0].value<=halfWidth)){
    // Avoid classifying adjacent swing noise as independent repeat touches.
    if(g.points.every(v=>Math.abs(v.index-p.index)>=3)){
     g.points.push(p);g.center=g.points.reduce((s,x)=>s+x.value,0)/g.points.length;
@@ -72,7 +73,8 @@ function clusteredZones(points,halfWidth){
  }
  return groups.filter(g=>g.points.length>=2).map(g=>({
   center:g.center,lower:g.center-halfWidth,upper:g.center+halfWidth,
-  touches:g.points.length,
+  touches:g.points.length,points:g.points,
+  firstConfirmedAt:Math.min(...g.points.map(x=>x.confirmedAt)),
   lastConfirmedAt:Math.max(...g.points.map(x=>x.confirmedAt)),
   strength:g.points.length>=3?'MULTI_TOUCH':'CONFIRMED_TWO_TOUCH'
  }));
@@ -182,15 +184,28 @@ function recentClosedOnePair(rows,now){
   (pair[1].t+60)*1000!==Math.floor(now/60000)*60000)return null;
  return pair;
 }
-function invalidated(z,data,side,buffer){
- let count=0;
+function lastBreakAt(z,data,side,buffer){
+ let count=0,brokenAt=null;
  for(const b of data){
-  if(b.t*1000<z.lastConfirmedAt)continue;
+  if(b.t*1000<z.firstConfirmedAt)continue;
   const beyond=side==='UP'?b.c>z.upper+buffer:b.c<z.lower-buffer;
   count=beyond?count+1:0;
-  if(count>=2)return true;
+  if(count>=2)brokenAt=(b.t+300)*1000;
  }
- return false;
+ return brokenAt;
+}
+function activeZones(points,data,side,halfWidth,buffer){
+ // Strict grouping bounds the entire pivot-price range. A structural
+ // break resets the touch count; only newly formed pivots can rebuild it.
+ const pending=clusteredZones(points,halfWidth,true),valid=[];
+ while(pending.length){
+  const z=pending.pop(),brokenAt=lastBreakAt(z,data,side,buffer);
+  if(brokenAt===null){valid.push(z);continue}
+  const later=z.points.filter(p=>data[p.index].t*1000>=brokenAt);
+  if(later.length>=2&&later.length<z.points.length)
+   pending.push(...clusteredZones(later,halfWidth,true));
+ }
+ return valid;
 }
 function rejected(z,pair,spot,side,buffer){
  const [a,b]=pair;
@@ -239,7 +254,7 @@ export function assessMainSupportResistanceEntry({
  const sign=side==='UP'?1:-1;
  const margin=sign*(index.price-target);
  const pivots=confirmedSwings(v.data);
- const zones=clusteredZones(side==='UP'?pivots.hi:pivots.lo,halfWidth);
+ const zones=activeZones(side==='UP'?pivots.hi:pivots.lo,v.data,side,halfWidth,buffer);
  const base={source:'KRAKEN_CLOSED_5M_AND_1M_CONTEXT_NOT_SETTLEMENT',
   target,officialIndex:index.price,indexSourceAt:index.sourceAt,
   spot,spotFetchedAfter,basis,estimatedTargetOnKraken:targetOnKraken,
@@ -247,7 +262,7 @@ export function assessMainSupportResistanceEntry({
   lastFiveClosedAt:v.lastClosedAt,lastOneClosedAt:(pair[1].t+60)*1000,
   signedTargetMargin:margin,zoneCount:zones.length};
  const relevant=zones.filter(z=>{
-  if(invalidated(z,v.data,side,buffer)||!rejected(z,pair,spot,side,buffer))
+  if(!rejected(z,pair,spot,side,buffer))
    return false;
   const gap=side==='UP'?z.lower-spot:spot-z.upper;
   if(gap<0||gap>atr)return false;

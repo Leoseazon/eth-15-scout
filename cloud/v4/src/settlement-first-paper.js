@@ -226,6 +226,7 @@ export function settlementFirstPaperStep(s,{market,index,one,five,context,book,
   try{
    mainSupportResistanceEntry=mainSrEntryAssessment(d);
    if(!mainSupportResistanceEntry||
+    mainSupportResistanceEntry.version!=='V4-MAIN-U3-ACTIVE-20261205-v1'||
     mainSupportResistanceEntry.mode!=='ACTIVE_ENTRY_PROTECTION'||
     mainSupportResistanceEntry.ticker!==active.ticker||
     mainSupportResistanceEntry.side!==d.side||
