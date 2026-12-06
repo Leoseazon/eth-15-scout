@@ -270,7 +270,8 @@ export class ScoutEngineV4 extends DurableObject {
       try{
         const exit=settlementFirstPaperStep(s,{
           market:{ticker:earlier.ticker,close_time:earlier.closeTime},
-          book:fastBook,now:Date.now(),defenseSession:this.mainDefenseSession()
+          book:fastBook,now:Date.now(),defenseSession:this.mainDefenseSession(),
+          mainSoftRiskRoom:this.env.MAIN_SOFT_RISK_ROOM_ENABLED==='true'
         });
         if(exit.status==='PAPER_SELL'||s.open===null)
           this.save(s,{lastTick:Date.now(),lastMarket:earlier.ticker,
@@ -475,6 +476,7 @@ export class ScoutEngineV4 extends DurableObject {
           book:decisionBook,now:decisionAt,
           defenseSession:this.mainDefenseSession(),
           profile:this.mainProfileName,
+          mainSoftRiskRoom:this.env.MAIN_SOFT_RISK_ROOM_ENABLED==='true',
           priorOfficialIndex:s.lastVerifiedOfficialForProfile||null,
           mainSrEntryAssessment:this.env.MAIN_SR_ENTRY_PROTECTION_ENABLED==='true'?
             d=>assessMainSupportResistanceEntry({
@@ -910,6 +912,7 @@ export class ScoutEngineV4 extends DurableObject {
         lastRestBookError:s.lastRestBookError||null,
         policyVersion:this.paperExperimentAllowed?SETTLEMENT_FIRST_VERSION:'V4-SHADOW-FOUNDATION',
         dailyRisk:s.dailyRisk||null,
+        mainSoftRiskRoomEnabled:this.env.MAIN_SOFT_RISK_ROOM_ENABLED==='true',
         dailyRegime:s.dailyRegime||null,
         recentTrades:s.trades.slice(0,10),
         paperResults:paperResults(this.ctx.storage.sql,RELEASE_TAG),
