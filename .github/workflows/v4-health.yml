@@ -1,0 +1,17 @@
+name: Validate V4 health and bounded viewer refresh
+on:
+  push:
+    branches: [main]
+    paths: ['v4/**', '.github/workflows/v4-health.yml']
+  pull_request:
+    paths: ['v4/**', '.github/workflows/v4-health.yml']
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check v4/app.js && node --check v4/health-ui.js && node --check v4/feed-diagnostics-ui.js && node --check v4/health-model.js
+      - run: node --test v4/tests/health-model.test.mjs

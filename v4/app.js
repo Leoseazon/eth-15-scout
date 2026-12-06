@@ -34,7 +34,9 @@ const txt=(id,v)=>{const e=$(id);if(e)e.textContent=String(v===undefined||v===nu
 const cls=(id,type)=>{const e=$(id);if(!e)return;e.classList.remove('success','warning','danger','neutral');e.classList.add(type||'neutral')};
 const trendStyle=t=>t==='UP'?'success':t==='DOWN'?'danger':'neutral';
 const regimeName=s=>s==='RISK_ON'?'Risk-on':s==='RISK_OFF'?'Risk-off':s==='MIXED'?'Mixed':'Unavailable';
+const viewFresh=(data,now=Date.now())=>{const t=globalThis.V4HealthModel?.timing(data,now);return t?.heartbeat==='READY'&&t.displayDelayed===false;};
 let token='',expiresAt=0,lastPayload=null,filter='ALL',tf='m5',busy=false,signingIn=false;
+let refreshController=null,archiveReadAt=0,lightViewer=false;
 let journalState={ready:false,anchor:null,offset:0,events:[],windows:[],totals:null};
 let researchState={ready:false,anchor:null,offset:0,rows:[],anchorTotal:0,currentTotal:0};
 function storeSession(result,remember){
@@ -63,6 +65,8 @@ function connectionVisible(show){
  $('sign-out').hidden=show;
 }
 function reset(message='You have signed out. Use your same username and password to sign in again.'){
+ if(refreshController)refreshController.abort();
+ refreshController=null;archiveReadAt=0;lightViewer=false;
  token='';expiresAt=0;lastPayload=null;busy=false;
  journalState={ready:false,anchor:null,offset:0,events:[],windows:[],totals:null};
  researchState={ready:false,anchor:null,offset:0,rows:[],anchorTotal:0,currentTotal:0};
@@ -71,6 +75,7 @@ function reset(message='You have signed out. Use your same username and password
  txt('v4-release-verification','Contextual V4 release not verified');
  txt('v4-official-rti-gap','Official index / target gap not verified');
  txt('mode-badge','Disconnected');cls('mode-badge','neutral');
+ renderPolicyAndThresholds(null);
  connectMessage(message);
  document.dispatchEvent(new CustomEvent('v4:dashboard-reset'));
 }
@@ -111,25 +116,42 @@ async function load(){
  if(!token||busy)return;
  if(expiresAt<=Date.now()){reset('Your remembered session expired. Sign in again with your same username and password.');return}
  busy=true;txt('sync-label','Refreshing…');
+ const controller=new AbortController();refreshController=controller;
+ const timer=setTimeout(()=>controller.abort(),25000);
+ const requestToken=token;
+ const useLight=lightViewer&&lastPayload&&Date.now()-archiveReadAt<60000;
  try{
-  const response=await fetch(API,{mode:'cors',headers:{Authorization:'Bearer '+token},cache:'no-store'});
+  const response=await fetch(API+(useLight?'?detail=live':''),{mode:'cors',headers:{Authorization:'Bearer '+requestToken},cache:'no-store',signal:controller.signal});
+  if(refreshController!==controller||token!==requestToken)return;
   if(response.status===401){reset('Session expired. Please sign in again using your same username and password.');return}
   if(!response.ok)throw new Error(sanitizeErr(response));
   const result=await response.json();
+  if(refreshController!==controller||token!==requestToken)return;
   if(result.paperOnly!==true||result.readOnly!==true)throw new Error('Unexpected response from the read-only viewer.');
+  lightViewer=result.supportsLightRefresh===true;
+  if(result.archiveRefreshMode==='DEFERRED'&&lastPayload){
+   for(const key of ['quoteHistory','quoteHistoryAvailable','researchHistory','researchTotal','researchAnchor','researchAvailable',
+    'streamHistory','streamArchiveTotal','streamArchiveAnchor','streamAvailable','restBookHistory','restBookArchiveTotal','restBookArchiveAnchor','restBookAvailable'])
+    result[key]=lastPayload[key];
+   result.archiveObservedAt=lastPayload.archiveObservedAt||null;
+  }else{
+   archiveReadAt=Date.now();result.archiveObservedAt=result.receivedAt||null;
+  }
   synchronizeJournal(result);
   synchronizeResearch(result);
   if(window.ScoutSounds)window.ScoutSounds.observe(result.activity?.events||[]);
   lastPayload=result;connectionVisible(false);render(result);
  }catch(err){
-  const msg=err instanceof TypeError?'Unable to reach the V4 viewer. The Cloudflare gateway may not be deployed yet.':
+  if(refreshController!==controller||token!==requestToken)return;
+  const msg=err?.name==='AbortError'?'Viewer refresh timed out; previous display is not live.':
+   err instanceof TypeError?'Unable to reach the V4 viewer. The Cloudflare gateway may not be deployed yet.':
    String(err?.message||err);
   txt('sync-label','Connection issue');
   if(!lastPayload)connectionVisible(true);
   connectMessage(msg,true);
   document.dispatchEvent(new CustomEvent('v4:dashboard-error'));
   if(lastPayload)txt('updated-label','Last successful update '+ago(lastPayload.receivedAt)+' · retrying');
- }finally{busy=false}
+ }finally{clearTimeout(timer);if(refreshController===controller){refreshController=null;busy=false}}
 }
 function markTrend(id,t){txt(id,t==='UP'?'Uptrend':t==='DOWN'?'Downtrend':t==='NEUTRAL'?'Neutral':'Unavailable');cls(id,trendStyle(t))}
 function quote(v){const a=n(Number(v));return a===null||a<=0?'—':fmt(a*100,1)+'¢'}
@@ -210,9 +232,8 @@ function updateContractClock(data){
  const displayedTicker=s.lastMarket||c.ticker||null;
  const closeTime=displayedTicker&&c.ticker===displayedTicker?c.close_time:
   s.open?.ticker===displayedTicker?s.open.closeTime:null;
- const now=Date.now(),tickAt=Number(s.lastTick);
- const fresh=s.monitoring===true&&Number.isFinite(tickAt)&&tickAt>0&&
-  now-tickAt>=-5000&&now-tickAt<=110000;
+ const now=Date.now();
+ const fresh=s.monitoring===true&&viewFresh(data,now);
  const deadline=closeTime?Date.parse(closeTime):NaN;
  const seconds=Number.isFinite(deadline)?Math.ceil((deadline-now)/1000):NaN;
  const clock=document.querySelector('.board-market-clock');
@@ -232,8 +253,7 @@ function updateContractClock(data){
 
 function renderLiveAction(data){
  const s=data?.status||{},m=data?.market||{},open=s.open||null;
- const tickAge=Date.now()-Number(s.lastTick);
- const fresh=Number.isFinite(tickAge)&&tickAge>=0&&tickAge<=110000;
+ const fresh=viewFresh(data);
  const ticker=open?.ticker||s.lastMarket||m.contract?.ticker||null;
  const closeTime=open?.closeTime||
   (ticker===m.contract?.ticker?m.contract?.close_time:null);
@@ -243,7 +263,7 @@ function renderLiveAction(data){
  let desc=s.lastNotice||'Waiting for a qualifying V4 paper-trade setup.';
  if(!isLive){
   title='DATA NOT LIVE';state='stale';
-  desc=s.monitoring?'Last bot report is stale. Do not treat an old signal as current.':
+  desc=s.monitoring?'Current engine state is not verified by this display. Do not treat an old signal as current.':
    'Bot monitoring is stopped. No new paper signals are being evaluated.';
  }else if(open){
   title='PAPER POSITION OPEN';side=open.side||null;state='buy';
@@ -270,7 +290,7 @@ function renderLiveAction(data){
  txt('live-freshness',isLive?
   (s.armed&&s.settlementPaperAllowed===true?'● ENGINE REPORTING · PAPER ON':
    '● ENGINE REPORTING · PAPER OFF'):
-  s.monitoring?'● ENGINE STALE':'● ENGINE OFFLINE');
+  s.monitoring?'● LIVE STATE UNVERIFIED':'● ENGINE OFFLINE');
  cls('live-freshness',isLive?'success':'warning');
  txt('live-asof',s.lastTick?'Last tick '+ago(s.lastTick):'No engine timestamp');
  const quoteAt=n(s.lastQuoteRetrievedAt);
@@ -310,10 +330,25 @@ function renderLiveAction(data){
   ' '+String(last.side||'').trim()+' · '+String(last.ticker||''):'No paper trade recorded');
  txt('live-last-trade-at',last?ct(last.at)+' CT · '+last.message:'—');
 }
+function renderPolicyAndThresholds(data,now=Date.now()){
+ const model=globalThis.V4HealthModel;
+ const policy=model?.srPolicy(data,now);
+ txt('sig-sr-policy',policy?.label||'Unverified');
+ cls('sig-sr-policy',policy?.style||'neutral');
+ txt('sig-sr-assessment',policy?.detail||'No verified current policy');
+ const r=model?.riskThresholds(data,now);
+ const label=(value,percent)=>value===null||value===undefined?'Unverified':
+  (Number.isFinite(percent)?'−'+Number(percent.toFixed(2))+'% · ':'')+money(-value);
+ txt('risk-soft-threshold',label(r?.soft,r?.softPercent));
+ txt('risk-hard-threshold',label(r?.hard,r?.hardPercent));
+ const meter=$('risk-fill');
+ if(meter){meter.style.width=(r?.used??0)+'%';meter.parentElement?.setAttribute('aria-label',
+  r?.used===null||r?.used===undefined?'Daily risk utilization unavailable':'Daily risk utilization '+Math.round(r.used)+'%');}
+}
 function render(data){
  const s=data.status||{},m=data.market||{},c=m.contract||{},pr=m.primary||{},
   sec=m.secondary||{},three=pr.three,five=pr.five,now=Date.now();
- const recentTick=Number.isFinite(s.lastTick)&&now-s.lastTick<110000;
+ const recentTick=viewFresh(data,now);
  const active=s.monitoring&&recentTick;
  const modelSource=typeof s.settlementModelVersion==='string'?
   s.settlementModelVersion:null;
@@ -347,7 +382,8 @@ function render(data){
  $('metric-risk').style.color=riskMode==='HARD'?'var(--red)':riskMode==='SOFT'?'var(--amber)':'var(--mint)';
  txt('mode-badge',s.armed&&s.monitoring?'● Paper simulation enabled':s.monitoring?'● Monitoring · paper paused':'● Monitoring stopped');
  cls('mode-badge',s.armed&&s.monitoring?'success':s.monitoring?'warning':'danger');
- txt('updated-label','Last refresh '+ct(data.receivedAt)+' CT · Engine '+ago(s.lastTick));
+ txt('updated-label','Last refresh '+ct(data.receivedAt)+' CT · Engine '+ago(s.lastTick)+
+  (data.archiveRefreshMode==='DEFERRED'?' · Research archives as of '+ct(data.archiveObservedAt)+' CT':''));
  txt('spot-price',n(m.spot)!==null?money(m.spot):'—');
  txt('market-feed-status',m?.freshness?.one&&m?.freshness?.five?'Kraken fresh':data.marketError?'Market unavailable':'Reference delayed');
  cls('market-feed-status',m?.freshness?.one&&m?.freshness?.five?'success':data.marketError?'warning':'neutral');
@@ -465,16 +501,17 @@ function render(data){
   txt('open-position-value',String(s.open.side||'')+' · '+(s.open.qty||'?')+
    ' paper contracts · '+quote(s.open.entry)+' entry · '+String(s.open.ticker||''));
  }else{txt('open-position-value','No open position')}
- txt('risk-badge',riskMode);cls('risk-badge',riskMode==='HARD'?'danger':riskMode==='SOFT'?'warning':'success');
+ txt('risk-badge',riskMode);cls('risk-badge',riskMode==='HARD'?'danger':riskMode==='SOFT'?'warning':riskMode==='NORMAL'?'success':'neutral');
  txt('daily-risk-value',n(risk.netRiskPnl)===null?'—':money(risk.netRiskPnl,true));
  txt('max-entry',n(risk.maxStake)===null?'—':money(risk.maxStake));
- const used=n(risk.netRiskPnl)===null?0:Math.min(100,Math.max(0,-risk.netRiskPnl/20*100));
- $('risk-fill').style.width=used+'%';
+ renderPolicyAndThresholds(data,now);
  txt('risk-help',riskMode==='HARD'?'Hard halt reached: no further paper entries today.':
  riskMode==='SOFT'?(s.settlementPaperAllowed?
-  'Soft $1.50 PAPER: target cushion, 3 aligned independent families, <=3c spread and 2x bid/ask depth.' :
-  'Soft $1.50 legacy baseline: 7/7 checklist confirmations.') :
- 'Normal: max $3 per paper entry; at −$12 stricter rules begin, at −$20 new entries stop.');
+  'SOFT paper: stricter scenario-value and liquidity requirements; ≤3c spread and ≥2x bid/ask depth.' :
+  'SOFT paper: stricter policy; check engine status.') :
+ 'Normal: max '+(n(risk.maxStake)!==null?money(risk.maxStake):'stake unverified')+
+ '; SOFT at '+(n(risk.softLoss)!==null?money(-risk.softLoss):'unverified')+
+ '; HARD at '+(n(risk.hardLoss)!==null?money(-risk.hardLoss):'unverified')+'.');
  renderLiveAction(data);
  document.dispatchEvent(new CustomEvent('v4:dashboard-health',{detail:data}));
  txt('v4-stage-note',s.settlementPaperAllowed===true?
@@ -871,7 +908,7 @@ document.querySelectorAll('[data-tf]').forEach(b=>b.addEventListener('click',()=
 }));
 window.addEventListener('resize',()=>{if(lastPayload)drawChart()});
 setInterval(()=>{if(token&&!document.hidden)load()},15000);
-setInterval(()=>{if(lastPayload){renderLiveAction(lastPayload);txt('metric-age',ago(lastPayload.status?.lastTick));
+setInterval(()=>{if(lastPayload){renderLiveAction(lastPayload);renderPolicyAndThresholds(lastPayload);txt('metric-age',ago(lastPayload.status?.lastTick));
  txt('contract-time',lastPayload.market?.contract?.close_time?
  'Closes '+ct(lastPayload.market.contract.close_time)+' CT':'Latest engine contract')}},15000);
 // One-second LOCAL display update; the 15-second authenticated fetch cadence is unchanged.

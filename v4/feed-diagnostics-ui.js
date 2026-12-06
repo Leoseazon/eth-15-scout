@@ -10,8 +10,9 @@
  if(!root)return;
  const field=id=>document.getElementById('v4-feed-diag-'+id);
  const put=(id,value)=>{const el=field(id);if(el)el.textContent=String(value)};
- const MAX=180,MAX_AGE=60000,BOOK_MAX_AGE=5000;
- let samples=[],lastTick=0,viewerUnavailable=false;
+ const MAX=180,MAX_AGE=60000;
+ const model=globalThis.V4HealthModel;if(!model)return;
+ let samples=[],refreshSamples=[],lastTick=0,lastResponse=0,viewerUnavailable=false;
  const validMs=n=>Number.isSafeInteger(n)&&n>1000000000000;
  const age=(at,now)=>validMs(at)?now-at:null;
  const safeCode=v=>typeof v==='string'&&/^[A-Z][A-Z0-9_]{0,59}$/.test(v)?v:'UNKNOWN';
@@ -31,26 +32,6 @@
   if(check.ok===false)return faultCode(check.error);
   return 'CHECK_UNVERIFIED';
  }
- function kalshi(s,now){
-  if(s.streamCaptureEnabled!==true)return {code:'STREAM_DISABLED',ageSec:null};
-  const ws=s.streamConnection||{},q=ws.quote||{};
-  const liveTicker=s.lastMarket||s.open?.ticker||null;
-  if(!liveTicker)return {code:'NO_ACTIVE_MARKET',ageSec:null};
-  if(ws.connected!==true)return {code:'WS_DISCONNECTED',ageSec:null,
-   lastFailure:safeCode(ws.lastFailure)};
-  if(ws.targetTicker!==liveTicker)return {code:'MARKET_SUBSCRIPTION_SWITCH',ageSec:null};
-  if(ws.needResync===true)return {code:'SEQUENCE_RESYNC_REQUIRED',ageSec:null};
-  if(q.valid!==true)return {code:'BOOK_INVALID_OR_MISSING',ageSec:null,
-   reason:safeCode(q.reason)};
-  if(q.reason==='LOCKED_OR_CROSSED')return {code:'BOOK_CROSSED',ageSec:null};
-  const delta=age(q.receivedAt,now);
-  if(delta===null||delta< -5000)return {code:'BOOK_CLOCK_UNVERIFIED',ageSec:null};
-  const ageSec=Math.round(delta/1000);
-  if(q.fresh!==true)return {code:'BOOK_STALE_AT_ENGINE',ageSec,
-   reason:safeCode(q.reason)};
-  if(delta>BOOK_MAX_AGE)return {code:'BOOK_AGED_DURING_VIEWER_POLL',ageSec};
-  return {code:'READY',ageSec};
- }
  function officialIndex(s,now){
   const x=s.officialIndexFeedCheck||{},delta=age(x.at,now);
   if(delta===null||delta< -5000||delta>MAX_AGE)return 'NOT_VERIFIED_RECENTLY';
@@ -61,11 +42,14 @@
   return 'UNAVAILABLE_OR_STALE';
  }
  function classify(data,now){
-  const s=data.status||{},tick=age(s.lastTick,now);
-  const engine=tick===null||tick< -5000||tick>MAX_AGE?'TICK_STALE':
+  const s=data.status||{},clock=model.timing(data,now);
+  const engine=clock.heartbeat==='STALE_AT_SERVER'?'TICK_STALE':
+   clock.heartbeat!=='READY'?'TICK_UNVERIFIED':
    s.monitoring===true?'RUNNING':'MONITORING_PAUSED';
   return {at:now,engineTickAt:validMs(s.lastTick)?s.lastTick:null,
-   engine,book:kalshi(s,now),
+   engine,book:model.book(s,now),
+   heartbeat:clock.heartbeat,display:clock.displayDelayed?'DISPLAY_DELAYED':'RECEIVED',
+   serverResponseAt:clock.response,statusReadTimingSource:clock.source,
    kraken1m:kraken(s.feedChecks?.kraken1m,now),
    kraken5m:kraken(s.feedChecks?.kraken5m,now),
    index:officialIndex(s,now),
@@ -80,7 +64,8 @@
  function episodes(key){
   const out=[];let run=null,lastAt=0;
   const ignore=new Set(['READY','NO_ACTIVE_MARKET','STREAM_DISABLED',
-    'CHECK_UNAVAILABLE','CHECK_UNVERIFIED','NOT_VERIFIED_RECENTLY']);
+    'CHECK_UNAVAILABLE','CHECK_UNVERIFIED','NOT_VERIFIED_RECENTLY',
+    'BOOK_AGED_DURING_VIEWER_POLL']);
   for(const s of samples){
    const code=key==='book'?s.book.code:s[key];
    const bad=!ignore.has(code);
@@ -104,26 +89,27 @@
   put('index',row.index.replaceAll('_',' '));
   put('latest',row.engine==='RUNNING'?'Engine reporting · '+(row.engineBuyDataReady?'all required entry sources reported ready':'entry sources not fully verified'):
    row.engine.replaceAll('_',' '));
-  const bookReady=count('book','READY'),r1=count('kraken1m','READY'),r5=count('kraken5m','READY');
-  put('coverage',samples.length+' distinct engine ticks · book fresh on '+bookReady+
+  const bookReady=samples.filter(s=>s.book.engineSnapshotFresh).length,r1=count('kraken1m','READY'),r5=count('kraken5m','READY');
+  put('coverage',samples.length+' distinct engine ticks · server book fresh on '+bookReady+
    ', Kraken 1m ready on '+r1+', Kraken 5m ready on '+r5+
    ' · local observations only, not unique trading rounds');
   const btn=field('export');
-  if(btn)btn.disabled=samples.length===0;
+  if(btn)btn.disabled=refreshSamples.length===0;
  }
  function reset(){
-  samples=[];lastTick=0;viewerUnavailable=false;
+  samples=[];refreshSamples=[];lastTick=0;lastResponse=0;viewerUnavailable=false;
   for(const id of ['book','kraken','index','latest','coverage'])put(id,'Waiting for authenticated dashboard data');
   const btn=field('export');if(btn)btn.disabled=true;
  }
  function exportFile(){
-  if(!samples.length)return;
-  const payload={format:'ETH-15 Scout V4 browser feed diagnostic',version:1,
+  if(!refreshSamples.length)return;
+  const payload={format:'ETH-15 Scout V4 browser feed diagnostic',version:2,
    generatedAt:new Date().toISOString(),readOnly:true,paperOnly:true,
    sources:'Existing authenticated dashboard refresh only; no additional market requests',
-   retention:'Last 180 distinct observed engine ticks while this page remained open; not continuous server history',
+   retention:'Last 180 distinct observed running engine ticks and last 180 distinct viewer responses; not continuous server history',
    timestamps:'observedAt is browser clock; engineTickAt is server clock; neither proves exchange event time',
-   sampleCount:samples.length,
+   sampleCount:samples.length,refreshSampleCount:refreshSamples.length,
+   refreshObservations:refreshSamples,
    observedIssueEpisodes:{kalshiBook:episodes('book'),kraken1m:episodes('kraken1m'),kraken5m:episodes('kraken5m')},
    episodeNote:'Start/end timestamps bound observations only; do not assume exact outage duration or missed fills',
    observations:samples};
@@ -140,7 +126,11 @@
   if(data?.paperOnly!==true||data?.readOnly!==true)return;
   const now=Date.now(),row=classify(data,now),tick=row.engineTickAt;
   viewerUnavailable=false;
-  if(tick!==null&&row.engine!=='TICK_STALE'&&tick>lastTick){
+  if(Number.isSafeInteger(row.serverResponseAt)&&row.serverResponseAt>lastResponse){
+   lastResponse=row.serverResponseAt;refreshSamples.push(row);
+   if(refreshSamples.length>MAX)refreshSamples.shift();
+  }
+  if(tick!==null&&row.engine==='RUNNING'&&tick>lastTick){
    lastTick=tick;
    samples.push(row);
    if(samples.length>MAX)samples.shift();

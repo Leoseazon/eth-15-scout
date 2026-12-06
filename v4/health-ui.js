@@ -13,6 +13,8 @@
  let lastData=null,lastFetchedAt=0,networkFailureAt=null;
  const firstFault=new Map();
  const maxAge=60000,grace=30000;
+ const model=globalThis.V4HealthModel;
+ if(!model)return;
  const time=x=>Number.isSafeInteger(x)&&x>1000000000000?x:null;
  const activeAge=(x,now)=>{const t=time(x);return t===null?null:now-t};
  const issue=(code,severity,text,fix,{delay=false}={})=>
@@ -57,8 +59,13 @@
    fix:'Inspect authenticated status.lastError and feedChecks, or the V4 Worker logs.'};
  };
  const fault=(code,now)=>{
-  if(!firstFault.has(code))firstFault.set(code,now);
-  return now-firstFault.get(code);
+  const old=firstFault.get(code);
+  // Redrawing a cached response cannot prove persistence. Long gaps in
+  // observations are missing evidence, not a continuous outage.
+  if(!old||now<old.last||now-old.last>45000){
+   firstFault.set(code,{first:now,last:now});return 0;
+  }
+  old.last=now;return now-old.first;
  };
  const add=(issues,item,now)=>{
   if(item.delay){
@@ -71,53 +78,63 @@
   const running=s.monitoring===true,paper=s.paperMode==='enabled'||
     s.settlementPaperAllowed===true,open=s.open?.strategy==='V4_SETTLEMENT_FIRST';
   const liveMarket=s.lastMarket||s.open?.ticker||null;
-  const tickAge=activeAge(s.lastTick,now);
-  const feed=s.paperFeedHealth||{},socket=s.streamConnection||{};
-  const sockQuote=socket.quote||{};
+  const clock=model.timing(data,now),tickAge=clock.tickAge;
+  const sampleAt=clock.response||lastFetchedAt;
   const hasActiveMarket=typeof liveMarket==='string'&&
     liveMarket.startsWith('KXETH15M-');
   if(networkFailureAt!==null&&lastFetchedAt<=networkFailureAt){
    add(issues,issue('DASHBOARD_LINK','error',
     'Dashboard connection lost; displayed market information may be old.',
-    'Check internet/Cloudflare viewer; refresh and sign in again.'),now);
+    'Check internet/Cloudflare viewer; refresh and sign in again.'),sampleAt);
   }
   if(running){
-   if(tickAge===null){
-    add(issues,issue('ENGINE_NO_TICK','warning',
-      'Bot has not reported a processing tick.',
-      'Check V4 Durable Object alarms and deployment.',{delay:true}),now);
-   }else if(tickAge>maxAge||tickAge< -5000){
+   if(clock.heartbeat==='STALE_AT_SERVER'){
     add(issues,issue('ENGINE_STALLED','error',
-      'Engine heartbeat is stale; current trade decisions are not verified.',
-      'Check V4 Worker alarms, logs and deployment.'),now);
+      'Engine heartbeat was stale at the server observation.',
+      'Check V4 Worker alarms, logs and deployment; verify a new server tick.'),sampleAt);
+   }else if(clock.heartbeat!=='READY'){
+    add(issues,issue('ENGINE_HEARTBEAT_UNVERIFIED','warning',
+      'Engine heartbeat cannot be verified from this snapshot.',
+      'Check fresh viewer response and server observation time.'),sampleAt);
    }
-   if(tickAge!==null&&tickAge<=maxAge&&tickAge>=0&&
+   if(clock.displayDelayed){
+    add(issues,issue('DISPLAY_DELAYED','warning',
+      'Dashboard snapshot delayed; live engine state is not verified.',
+      'Check viewer refresh and connection. This alone is not an engine stall.'),sampleAt);
+   }
+   if(clock.heartbeat==='READY'&&
       typeof s.lastError==='string'&&s.lastError.trim()){
     const diagnostic=diagnoseEngine(s);
     add(issues,issue('ENGINE_ERROR','error',
-      diagnostic.text,diagnostic.fix),now);
+      diagnostic.text,diagnostic.fix),sampleAt);
    }
   }
   // Only check REQUIRED live-paper inputs when a paper engine is running.
   // Optional research archives are intentionally off and are NOT failures.
-  if(running&&paper&&hasActiveMarket&&tickAge!==null&&tickAge>=0&&tickAge<=maxAge){
-   if(socket.needResync===true){
+  if(running&&paper&&hasActiveMarket&&clock.heartbeat==='READY'){
+   const book=model.book(s,now);
+   if(book.code==='SEQUENCE_RESYNC_REQUIRED'||book.code==='BOOK_CROSSED'){
     add(issues,issue('BOOK_SEQUENCE','error',
-      'Kalshi book lost sequence continuity; paper prices are not trustworthy.',
-      'Check book resynchronization and WebSocket connection.'),now);
-   }else if(socket.connected!==true||
-     socket.targetTicker!==liveMarket||
-     sockQuote.fresh!==true||sockQuote.valid!==true||
-     activeAge(sockQuote.receivedAt,now)===null||
-     activeAge(sockQuote.receivedAt,now)>5000){
+      'Kalshi book was invalid at the server observation.',
+      'Check book resynchronization and WebSocket connection.'),sampleAt);
+   }else if(book.code==='MARKET_SUBSCRIPTION_SWITCH'){
+    add(issues,issue('BOOK_ROLLOVER','warning',
+      'Kalshi subscription is switching contracts.',
+      'Confirm the next same-ticker snapshot.',{delay:true}),sampleAt);
+   }else if(book.engineSnapshotFresh){
+    if(book.code==='BOOK_AGED_DURING_VIEWER_POLL')
+     add(issues,issue('BOOK_DISPLAY_AGED','warning',
+      'Book was fresh at the server; displayed snapshot has aged.',
+      'MAIN still requires fresh execution evidence. This is not a feed outage.'),sampleAt);
+   }else{
     add(issues,issue('KALSHI_BOOK','warning',
-      'Live Kalshi order book is missing, delayed or reconnecting.',
-      'Check authenticated WebSocket, ticker and latest book receipt.',{delay:true}),now);
+      'Kalshi book unavailable or stale at the server observation: '+book.code.replace(/_/g,' ')+'.',
+      'Check authenticated WebSocket, ticker and latest book receipt.',{delay:true}),sampleAt);
    }
    if(!s.armed&&s.dailyRisk?.mode!=='HARD'){
     add(issues,issue('PAPER_NOT_ARMED','warning',
      'Paper simulator is configured but not armed.',
-     'Verify V4 monitoring state and paper-only release flags.'),now);
+     'Verify V4 monitoring state and paper-only release flags.'),sampleAt);
    }
    const checks=s.feedChecks||{};
    const names=[['kalshi','Kalshi market/target'],
@@ -128,7 +145,7 @@
     const c=checks[key],ageCheck=activeAge(c?.checkedAt,now);
     if(c&&c.ok===false&&ageCheck!==null&&ageCheck<=maxAge){
      add(issues,issue('FEED_'+key,'warning',label+' feed failed validation.',
-       'Inspect source freshness and V4 feed logs.',{delay:true}),now);
+       'Inspect source freshness and V4 feed logs.',{delay:true}),sampleAt);
     }
    }
    const index=s.officialIndexFeedCheck||{};
@@ -139,12 +156,12 @@
       index.fresh===false){
     add(issues,issue('OFFICIAL_INDEX','warning',
       'Official ETHUSD_RTI index is unavailable or stale.',
-      'Check Kalshi index access, authentication and source timestamp.',{delay:true}),now);
+      'Check Kalshi index access, authentication and source timestamp.',{delay:true}),sampleAt);
    }
    if(open&&s.open?.liveConfidence?.status==='UNAVAILABLE'){
     add(issues,issue('CONFIDENCE_UNAVAILABLE','warning',
       'Held-position confidence cannot be updated from valid sources.',
-      'Check index, Kraken candles and Kalshi book freshness.'),now);
+      'Check index, Kraken candles and Kalshi book freshness.'),sampleAt);
    }
   }
   // Verification/research failures are informative but do not imply a failed
@@ -152,29 +169,29 @@
   if(running&&paper&&s.dailyRisk?.mode==='HARD'){
    add(issues,issue('DAILY_RISK_HALT','warning',
     'Daily paper risk limit reached; new entries are intentionally blocked.',
-    'Review paper P&L and risk controls. Do not override the halt.'),now);
+    'Review paper P&L and risk controls. Do not override the halt.'),sampleAt);
   }
   if(running&&paper&&data?.activity?.journalAvailable===false){
    add(issues,issue('JOURNAL_VIEW','warning',
     'Recent paper journal could not be read by the dashboard.',
-    'Check the private viewer journal endpoint; paper execution still requires its own ledger.'),now);
+    'Check the private viewer journal endpoint; paper execution still requires its own ledger.'),sampleAt);
   }
   if(running&&typeof data?.marketError==='string'&&data.marketError){
    add(issues,issue('CHART_REFERENCE','warning',
     'Dashboard chart reference is temporarily unavailable.',
-    'Check Kraken chart requests; verify trading data independently.'),now);
+    'Check Kraken chart requests; verify trading data independently.'),sampleAt);
   }
   if(running&&typeof s.lastResearchError==='string'&&
       s.lastResearchError.length>0&&tickAge!==null&&tickAge<=maxAge){
     add(issues,issue('RESEARCH_JOURNAL','warning',
       'Supplementary research logging reported an error.',
-      'Check V4 SQLite research journal and Worker logs.'),now);
+      'Check V4 SQLite research journal and Worker logs.'),sampleAt);
   }
   if(running&&typeof s.lastWindowScanError==='string'&&
       s.lastWindowScanError.length>0&&(open||Number(s.pending)>0)){
     add(issues,issue('SETTLEMENT_SCAN','warning',
       'Official outcome verification is temporarily unavailable.',
-      'Check Kalshi result endpoint; unsettled paper positions remain pending.'),now);
+      'Check Kalshi result endpoint; unsettled paper positions remain pending.'),sampleAt);
   }
   // Forget recovered fault timers. Temporary 15m rollover/reconnect
   // should clear on the next verified healthy snapshot, not stay red forever.

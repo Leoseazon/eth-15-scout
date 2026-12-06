@@ -12,15 +12,16 @@
 <link rel="stylesheet" href="./feed-diagnostics.css">
 <script src="./sounds.js" defer></script>
 <script src="./stop-postmortem.js" defer></script>
-<script src="./app.js" defer></script>
+<script src="./health-model.js?v=20261205-policy" defer></script>
+<script src="./app.js?v=20261205-policy" defer></script>
 <script src="./decision-audit-export.js" defer></script>
 <script src="./cf-ws-probe-ui.js" defer></script>
 <script src="./storage-inventory-ui.js" defer></script>
 <script src="./settlement-paper-ui.js" defer></script>
 <script src="./confidence-ui.js" defer></script>
-<script src="./health-ui.js" defer></script>
+<script src="./health-ui.js?v=20261205-health" defer></script>
 <script src="./deployment-status-ui.js" defer></script>
-<script src="./feed-diagnostics-ui.js" defer></script>
+<script src="./feed-diagnostics-ui.js?v=20261205-health" defer></script>
 <script src="./opportunity-review.js" defer></script>
 </head>
 <body>
@@ -223,32 +224,33 @@
     <div class="decision-banner chart-decision"><span class="decision-dot">◎</span><div><strong>Bot market note</strong><p id="current-notice">Awaiting V4 engine activity</p></div><span id="notice-time" class="micro">—</span></div>
   </section>
 <section id="signals" class="card signals-card" aria-labelledby="signals-title">
-   <div class="card-heading"><div><p class="eyebrow">CHART CONTEXT · NOT ENTRY VOTES</p><h2 id="signals-title">Reference indicators</h2></div><span class="badge neutral">Reference</span></div>
-   <p class="section-helper">The contextual V4 engine evaluates the official Kalshi target, remaining uncertainty, UP/DOWN asks, fees and risk together. These separately calculated website indicators provide reference, not independent permission to BUY.</p>
-   <div class="signal-section"><div class="section-strip"><span>01 · Higher-timeframe reference</span><small>CHART DISPLAY</small></div>
-    <div class="signal-row"><div><strong>5-minute trend</strong><small>Reference; actual engine uses its own closed candles</small></div><span id="sig-5m" class="value-pill neutral">—</span></div>
-    <div class="signal-row"><div><strong>3-minute structure</strong><small>Completed candles only</small></div><span id="sig-3m" class="value-pill neutral">—</span></div>
-    <div class="signal-row"><div><strong>Support / resistance</strong><small>Reference only; not a V4 BUY gate</small></div><span id="sig-levels" class="signal-number">—</span></div>
-    <div class="signal-row"><div><strong>EMA 21 / EMA 50</strong><small>5-minute alignment</small></div><span id="sig-emas" class="value-pill neutral">—</span></div>
+   <div class="card-heading"><div><p class="eyebrow">DECISION CONTEXT · NOT INDEPENDENT VOTES</p><h2 id="signals-title">Engine inputs &amp; reference indicators</h2></div><span class="badge neutral">Context</span></div>
+   <p class="section-helper">The contextual V4 engine evaluates the official Kalshi target, remaining uncertainty, UP/DOWN asks, fees and risk together. Engine inputs contribute to the contextual model; reference indicators do not independently authorize a BUY.</p>
+   <div class="signal-section"><div class="section-strip"><span>01 · Engine decision context</span><small>COMPLETED CANDLES</small></div>
+    <div class="signal-row"><div><strong>5-minute trend</strong><small>Active model context; closed 5m trend</small></div><span id="sig-5m" class="value-pill neutral">—</span></div>
+    <div class="signal-row"><div><strong>3-minute structure</strong><small>Active model context; closed candles</small></div><span id="sig-3m" class="value-pill neutral">—</span></div>
+    <div class="signal-row"><div><strong>Support / resistance policy</strong><small id="sig-sr-assessment">No verified current assessment</small></div><span id="sig-sr-policy" class="value-pill neutral">Unverified</span></div>
+    <div class="signal-row"><div><strong>EMA 21 / EMA 50</strong><small>Active 5m model alignment</small></div><span id="sig-emas" class="value-pill neutral">—</span></div>
+    <div class="signal-row"><div><strong>RSI 14</strong><small>Active 5m model momentum</small></div><span id="sig-rsi" class="signal-number">—</span></div>
+   </div>
+   <div class="signal-section"><div class="section-strip secondary"><span>02 · Reference indicators</span><small>DISPLAY / RESEARCH</small></div>
+    <div class="signal-row"><div><strong>S/R chart levels</strong><small>Reference levels; not the active policy zones</small></div><span id="sig-levels" class="signal-number">—</span></div>
     <div class="signal-row"><div><strong>Rolling volume-weighted price</strong><small>Display only; up to 96 closed 5m candles, not session VWAP</small></div><span id="sig-vwap" class="signal-number">—</span></div>
+    <div class="signal-row"><div><strong>Bollinger Bands (20, 2)</strong><small>Reference only; 3-minute position</small></div><span id="sig-bands" class="value-pill neutral">—</span></div>
+    <div class="signal-row"><div><strong>Accumulation / Distribution</strong><small>Reference only; 3-minute volume pressure</small></div><span id="sig-ad" class="value-pill neutral">—</span></div>
+    <div class="signal-row"><div><strong>Daily BTC / ETH regime</strong><small>Daily reference; no direct entry rule</small></div><span id="sig-regime" class="value-pill neutral">—</span></div>
    </div>
-   <div class="signal-section"><div class="section-strip secondary"><span>02 · Supplemental chart context</span><small>NOT STANDALONE SIGNALS</small></div>
-    <div class="signal-row"><div><strong>RSI 14</strong><small>5-minute strength</small></div><span id="sig-rsi" class="signal-number">—</span></div>
-    <div class="signal-row"><div><strong>Bollinger Bands (20, 2)</strong><small>3-minute position</small></div><span id="sig-bands" class="value-pill neutral">—</span></div>
-    <div class="signal-row"><div><strong>Accumulation / Distribution</strong><small>3-minute volume pressure</small></div><span id="sig-ad" class="value-pill neutral">—</span></div>
-    <div class="signal-row"><div><strong>Daily BTC / ETH regime</strong><small>Bot's last daily context</small></div><span id="sig-regime" class="value-pill neutral">—</span></div>
-   </div>
-   <p class="signal-footer">Actual BUY eligibility comes from fresh authenticated target/index/order-book data and a conservative scenario-value assessment. These independent chart indicators do not create paper trades.</p>
+   <p class="signal-footer">Actual BUY eligibility comes from fresh authenticated target/index/order-book data and a fee-aware scenario-value assessment. Fast EMA, RSI and MACD context also contributes. Reference levels and indicators are not standalone trading signals.</p>
   </section>
   <aside class="right-column">
    <section class="card risk-card" aria-labelledby="risk-title">
     <div class="card-heading"><div><p class="eyebrow">RISK ENGINE</p><h2 id="risk-title">Daily safeguards</h2></div><span id="risk-badge" class="badge neutral">—</span></div>
-    <div class="risk-line"><span>Soft risk threshold</span><strong>−12% · −$12</strong></div>
-    <div class="risk-line"><span>Hard risk threshold</span><strong>−20% · −$20</strong></div>
+    <div class="risk-line"><span>Soft risk threshold</span><strong id="risk-soft-threshold">Unverified</strong></div>
+    <div class="risk-line"><span>Hard risk threshold</span><strong id="risk-hard-threshold">Unverified</strong></div>
     <div class="risk-line"><span>Today's risk-adjusted P&amp;L</span><strong id="daily-risk-value">—</strong></div>
     <div class="risk-meter" aria-label="Daily risk utilization"><span id="risk-fill"></span></div>
     <div class="risk-line"><span>Maximum next paper entry</span><strong id="max-entry">—</strong></div>
-    <p class="fine risk-note" id="risk-help">Normal: max $3; soft limit: max $1.50 with stricter requirements; hard limit: no new paper entries.</p>
+    <p class="fine risk-note" id="risk-help">Waiting for reported risk policy.</p>
    </section>
   </aside>
  </div>
