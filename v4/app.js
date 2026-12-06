@@ -336,11 +336,22 @@ function renderPolicyAndThresholds(data,now=Date.now()){
  txt('sig-sr-policy',policy?.label||'Unverified');
  cls('sig-sr-policy',policy?.style||'neutral');
  txt('sig-sr-assessment',policy?.detail||'No verified current policy');
+ const zone=policy?.zone;
+ for(const [side,key] of [['DOWN','support'],['UP','resistance']]){
+  const z=zone?.side===side?zone:null;
+  txt('sig-sr-'+key,z?money(z.lower)+' – '+money(z.upper):'—');
+  txt('sig-sr-'+key+'-note',z?'Center '+money(z.center)+' · '+z.touches+' confirmed touches'+
+   (Number.isFinite(z.distance)?' · '+money(z.distance)+' from receipt spot':'')+
+   ' · assessed '+ct(z.at)+' CT':'No current policy zone reported');
+ }
  const r=model?.riskThresholds(data,now);
  const label=(value,percent)=>value===null||value===undefined?'Unverified':
   (Number.isFinite(percent)?'−'+Number(percent.toFixed(2))+'% · ':'')+money(-value);
  txt('risk-soft-threshold',label(r?.soft,r?.softPercent));
  txt('risk-hard-threshold',label(r?.hard,r?.hardPercent));
+ const hint=(value,percent,name)=>Number.isFinite(percent)?Number(percent.toFixed(2))+'% '+name:
+  Number.isFinite(value)?money(value)+' '+name:name+' unverified';
+ txt('metric-risk-thresholds',hint(r?.soft,r?.softPercent,'soft')+' · '+hint(r?.hard,r?.hardPercent,'hard'));
  const meter=$('risk-fill');
  if(meter){meter.style.width=(r?.used??0)+'%';meter.parentElement?.setAttribute('aria-label',
   r?.used===null||r?.used===undefined?'Daily risk utilization unavailable':'Daily risk utilization '+Math.round(r.used)+'%');}
@@ -453,8 +464,6 @@ function render(data){
  txt('notice-time',ct(s.lastTick)+' CT');
  markTrend('sig-5m',five?.trend);
  markTrend('sig-3m',three?.trend);
- txt('sig-levels',five?'S '+(n(five.support?.center)===null?'—':money(five.support.center))+' / R '+
-  (n(five.resistance?.center)===null?'—':money(five.resistance.center)):'Unavailable');
  const e21=pr.ema21,e50=pr.ema50;
  const emaStatus=n(e21)===null||n(e50)===null?'Unavailable':e21>e50?'Bullish ↑':e21<e50?'Bearish ↓':'Flat';
  txt('sig-emas',emaStatus);cls('sig-emas',n(e21)===null?'neutral':e21>e50?'success':e21<e50?'danger':'neutral');
