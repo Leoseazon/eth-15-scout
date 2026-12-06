@@ -59,8 +59,13 @@
    fix:'Inspect authenticated status.lastError and feedChecks, or the V4 Worker logs.'};
  };
  const fault=(code,now)=>{
-  if(!firstFault.has(code))firstFault.set(code,now);
-  return now-firstFault.get(code);
+  const old=firstFault.get(code);
+  // Redrawing a cached response cannot prove persistence. Long gaps in
+  // observations are missing evidence, not a continuous outage.
+  if(!old||now<old.last||now-old.last>45000){
+   firstFault.set(code,{first:now,last:now});return 0;
+  }
+  old.last=now;return now-old.first;
  };
  const add=(issues,item,now)=>{
   if(item.delay){
@@ -75,8 +80,6 @@
   const liveMarket=s.lastMarket||s.open?.ticker||null;
   const clock=model.timing(data,now),tickAge=clock.tickAge;
   const sampleAt=clock.response||lastFetchedAt;
-  const feed=s.paperFeedHealth||{},socket=s.streamConnection||{};
-  const sockQuote=socket.quote||{};
   const hasActiveMarket=typeof liveMarket==='string'&&
     liveMarket.startsWith('KXETH15M-');
   if(networkFailureAt!==null&&lastFetchedAt<=networkFailureAt){

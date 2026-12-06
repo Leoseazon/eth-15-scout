@@ -34,6 +34,7 @@ const txt=(id,v)=>{const e=$(id);if(e)e.textContent=String(v===undefined||v===nu
 const cls=(id,type)=>{const e=$(id);if(!e)return;e.classList.remove('success','warning','danger','neutral');e.classList.add(type||'neutral')};
 const trendStyle=t=>t==='UP'?'success':t==='DOWN'?'danger':'neutral';
 const regimeName=s=>s==='RISK_ON'?'Risk-on':s==='RISK_OFF'?'Risk-off':s==='MIXED'?'Mixed':'Unavailable';
+const viewFresh=(data,now=Date.now())=>{const t=globalThis.V4HealthModel?.timing(data,now);return t?.heartbeat==='READY'&&t.displayDelayed===false;};
 let token='',expiresAt=0,lastPayload=null,filter='ALL',tf='m5',busy=false,signingIn=false;
 let refreshController=null,archiveReadAt=0,lightViewer=false;
 let journalState={ready:false,anchor:null,offset:0,events:[],windows:[],totals:null};
@@ -230,9 +231,8 @@ function updateContractClock(data){
  const displayedTicker=s.lastMarket||c.ticker||null;
  const closeTime=displayedTicker&&c.ticker===displayedTicker?c.close_time:
   s.open?.ticker===displayedTicker?s.open.closeTime:null;
- const now=Date.now(),tickAt=Number(s.lastTick);
- const fresh=s.monitoring===true&&Number.isFinite(tickAt)&&tickAt>0&&
-  now-tickAt>=-5000&&now-tickAt<=110000;
+ const now=Date.now();
+ const fresh=s.monitoring===true&&viewFresh(data,now);
  const deadline=closeTime?Date.parse(closeTime):NaN;
  const seconds=Number.isFinite(deadline)?Math.ceil((deadline-now)/1000):NaN;
  const clock=document.querySelector('.board-market-clock');
@@ -252,8 +252,7 @@ function updateContractClock(data){
 
 function renderLiveAction(data){
  const s=data?.status||{},m=data?.market||{},open=s.open||null;
- const tickAge=Date.now()-Number(s.lastTick);
- const fresh=Number.isFinite(tickAge)&&tickAge>=0&&tickAge<=110000;
+ const fresh=viewFresh(data);
  const ticker=open?.ticker||s.lastMarket||m.contract?.ticker||null;
  const closeTime=open?.closeTime||
   (ticker===m.contract?.ticker?m.contract?.close_time:null);
@@ -263,7 +262,7 @@ function renderLiveAction(data){
  let desc=s.lastNotice||'Waiting for a qualifying V4 paper-trade setup.';
  if(!isLive){
   title='DATA NOT LIVE';state='stale';
-  desc=s.monitoring?'Last bot report is stale. Do not treat an old signal as current.':
+  desc=s.monitoring?'Current engine state is not verified by this display. Do not treat an old signal as current.':
    'Bot monitoring is stopped. No new paper signals are being evaluated.';
  }else if(open){
   title='PAPER POSITION OPEN';side=open.side||null;state='buy';
@@ -290,7 +289,7 @@ function renderLiveAction(data){
  txt('live-freshness',isLive?
   (s.armed&&s.settlementPaperAllowed===true?'● ENGINE REPORTING · PAPER ON':
    '● ENGINE REPORTING · PAPER OFF'):
-  s.monitoring?'● ENGINE STALE':'● ENGINE OFFLINE');
+  s.monitoring?'● LIVE STATE UNVERIFIED':'● ENGINE OFFLINE');
  cls('live-freshness',isLive?'success':'warning');
  txt('live-asof',s.lastTick?'Last tick '+ago(s.lastTick):'No engine timestamp');
  const quoteAt=n(s.lastQuoteRetrievedAt);
@@ -333,7 +332,7 @@ function renderLiveAction(data){
 function render(data){
  const s=data.status||{},m=data.market||{},c=m.contract||{},pr=m.primary||{},
   sec=m.secondary||{},three=pr.three,five=pr.five,now=Date.now();
- const recentTick=Number.isFinite(s.lastTick)&&now-s.lastTick<110000;
+ const recentTick=viewFresh(data,now);
  const active=s.monitoring&&recentTick;
  const modelSource=typeof s.settlementModelVersion==='string'?
   s.settlementModelVersion:null;
