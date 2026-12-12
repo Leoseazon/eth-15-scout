@@ -26,6 +26,7 @@ import {KalshiResearchSocket} from './research-socket.js';
 import {checkCFValuesAccess} from './cf-access.js';
 import {verifyCFWebSocket} from './cf-ws-probe.js';
 import {getV4StorageInventory} from './storage-inventory.js';
+import {createMainArchiveBudget,isMainStorageFull} from './main-archive-budget.js';
 import {mainRecoveryCheckpoint,MAIN_RECOVERY_PATH} from './main-recovery-checkpoint.js';
 import {mainAdminAuthorized,pauseMainFlat,MAIN_MAINTENANCE_PATH} from './main-maintenance.js';
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
@@ -104,6 +105,7 @@ export class ScoutEngineV4 extends DurableObject {
     // Per-DO volatile Kraken cache: eviction/redeployment always forces fresh
     // validation; never persisted and never used after a failed provider check.
     this.krakenFeedState={};
+    this.mainArchiveBudget=createMainArchiveBudget(ctx.storage.sql,{limitBytes:env.MAIN_STORAGE_LIMIT_BYTES});
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trades(
       ticker TEXT PRIMARY KEY, exit_at INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS decisions(
@@ -145,9 +147,9 @@ export class ScoutEngineV4 extends DurableObject {
     if(this.dataResearchAuthorized&&env.V4_RESEARCH_STREAM_ENABLED==='true'){
       const sql=this.ctx.storage.sql;
       this.researchStream=new KalshiResearchSocket({
-        onCF:v=>appendCFValue(sql,v),
-        onTrade:v=>appendPublicTrade(sql,v),
-        onEvent:(kind,at)=>appendResearchFeedEvent(sql,kind,at)
+        onCF:v=>this.mainArchiveBudget.write(()=>appendCFValue(sql,v)),
+        onTrade:v=>this.mainArchiveBudget.write(()=>appendPublicTrade(sql,v)),
+        onEvent:(kind,at)=>this.mainArchiveBudget.write(()=>appendResearchFeedEvent(sql,kind,at))
       });
     }
     this.restBookCaptureEnabled=env.V4_REST_BOOK_CAPTURE_ENABLED==='true';
@@ -156,10 +158,13 @@ export class ScoutEngineV4 extends DurableObject {
     this.stream=null;
     this.streamLastFault=null;this.streamLastFaultAt=0;
     if(env.V4_STREAM_CAPTURE_ENABLED==='true'){
+      // Keep live transport, sequence validation and held-side quotes intact.
+      // Only the optional historical observation sink is capacity-gated.
+      const recordObservation=sampledStreamRecorder(this.ctx.storage.sql);
       this.stream=new KalshiReadOnlySocket({
-        onObservation:sampledStreamRecorder(this.ctx.storage.sql),
+        onObservation:observation=>this.mainArchiveBudget.write(()=>recordObservation(observation)),
         onRawFrame:this.fullBookRecordingEnabled?
-          ({packet,receivedAt})=>appendFullBookFrame(this.ctx.storage.sql,packet,receivedAt):()=>{},
+          ({packet,receivedAt})=>this.mainArchiveBudget.write(()=>appendFullBookFrame(this.ctx.storage.sql,packet,receivedAt)):()=>{},
         onFault:reason=>{
           const at=Date.now();
           // Include every distinct fault and repeat faults at most once/30sec.
@@ -764,7 +769,7 @@ export class ScoutEngineV4 extends DurableObject {
     }
     // Isolated official REST depth archive; no influence on engine, paper, or P&L.
     // Kalshi REST does NOT provide exchange event timestamps or sequence.
-    if(this.restBookCaptureEnabled&&this.stream&&market){
+    if(this.restBookCaptureEnabled&&this.stream&&market&&this.mainArchiveBudget.allows()){
       const live=this.stream.status(Date.now());
       const usableWebSocket=live.connected===true&&
         live.quote?.valid===true&&live.quote?.fresh===true;
@@ -776,7 +781,8 @@ export class ScoutEngineV4 extends DurableObject {
         try{
           const result=await fetchOfficialRestBook(market.ticker);
           if(result.ok){
-            appendRestBookSample(this.ctx.storage.sql,result.book);
+            const archive=this.mainArchiveBudget.write(()=>appendRestBookSample(this.ctx.storage.sql,result.book));
+            if(!archive.written){s.lastRestBookStatus='ARCHIVE_PAUSED_STORAGE_PRESSURE';s.lastRestBookError=archive.reason;this.save(s,tickMeta);return;}
             appendStreamEvent(this.ctx.storage.sql,{
               kind:'REST_BOOK_SNAPSHOT',ticker:market.ticker,at:Date.now(),
               detail:'RECEIPT_ONLY'});
@@ -806,6 +812,9 @@ export class ScoutEngineV4 extends DurableObject {
   async alarm(){
     const start=Date.now();
     try{await this.run()}catch(e){
+      // A full database cannot persist another error record. Preserve the
+      // last committed heartbeat and report the original invocation failure.
+      if(isMainStorageFull(e)){console.error('MAIN_STORAGE_FULL_CRITICAL_WRITE');throw e;}
       const s=this.record();
       this.save(s,{lastTick:Date.now(),lastError:'Uncaught cloud tick: '+safeErr(e)});
     }finally{
@@ -886,6 +895,7 @@ export class ScoutEngineV4 extends DurableObject {
         paperFunding:paperFundingSummary(this.ctx.storage.sql),
         realized:s.realized,risk:s.risk,open:s.open,pending:s.pending.length,
         ...counts,lastTick:s.lastTick||null,lastError:s.lastError||null,
+        mainStoragePressure:this.mainArchiveBudget.status(),
         lastMarket:s.lastMarket||null,lastNotice:s.lastNotice||null,
         lastDecisionProcessingMs:s.lastDecisionProcessingMs||null,
         lastQuoteRetrievedAt:s.lastQuoteRetrievedAt||null,
