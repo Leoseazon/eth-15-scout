@@ -105,7 +105,8 @@ export class ScoutEngineV4 extends DurableObject {
     // Per-DO volatile Kraken cache: eviction/redeployment always forces fresh
     // validation; never persisted and never used after a failed provider check.
     this.krakenFeedState={};
-    this.mainArchiveBudget=createMainArchiveBudget(ctx.storage.sql,{limitBytes:env.MAIN_STORAGE_LIMIT_BYTES});
+    this.mainArchiveBudget=createMainArchiveBudget(ctx.storage.sql,{limitBytes:env.MAIN_STORAGE_LIMIT_BYTES,
+      paused:env.MAIN_OPTIONAL_ARCHIVE_PAUSED==='true'});
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS trades(
       ticker TEXT PRIMARY KEY, exit_at INTEGER NOT NULL, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS decisions(
@@ -169,7 +170,7 @@ export class ScoutEngineV4 extends DurableObject {
           const at=Date.now();
           // Include every distinct fault and repeat faults at most once/30sec.
           if(reason!==this.streamLastFault||at-this.streamLastFaultAt>=30000){
-            appendStreamEvent(this.ctx.storage.sql,{
+            this.recordOptionalStreamEvent({
               kind:'STREAM_FAULT',ticker:this.stream?.ticker||null,
               at,detail:String(reason).slice(0,70)});
             this.streamLastFault=reason;this.streamLastFaultAt=at;
@@ -177,6 +178,10 @@ export class ScoutEngineV4 extends DurableObject {
         }
       });
     }
+  }
+  recordOptionalStreamEvent(event){
+    try{return this.mainArchiveBudget.write(()=>appendStreamEvent(this.ctx.storage.sql,event))}
+    catch{console.warn('MAIN_OPTIONAL_STREAM_EVENT_WRITE_FAILED');return {written:false,reason:'MAIN_OPTIONAL_STREAM_EVENT_WRITE_FAILED'};}
   }
   mainDefenseSession(){
     const generation=this.stream?.generation;
@@ -364,10 +369,11 @@ export class ScoutEngineV4 extends DurableObject {
     if(market){
       try{
         const receivedAt=Date.now();
-        if(recordQuote(this.ctx.storage.sql,{
+        const archive=this.mainArchiveBudget.write(()=>recordQuote(this.ctx.storage.sql,{
           market,observedAt:receivedAt,
           proxyRetrievedAt:s.lastQuoteRetrievedAt,krakenSpot:tickerSpot
-        }))quoteObservedAt=receivedAt;
+        }));
+        if(archive.written&&archive.value)quoteObservedAt=receivedAt;
       }catch(e){feedIssues.push('recorder: '+safeErr(e));}
     }
     error=feedIssues.length?feedIssues.slice(0,3).join('; ').slice(0,200):null;
@@ -655,16 +661,16 @@ export class ScoutEngineV4 extends DurableObject {
     // research receipt afterward; a failed auxiliary write cannot roll back
     // an already committed paper bankroll and unique forecast.
     try{
-      const research=recordResearchTick(this.ctx.storage.sql,{
+      const archived=this.mainArchiveBudget.write(()=>recordResearchTick(this.ctx.storage.sql,{
         startedAt:now,finishedAt:Date.now(),market,
         quoteRetrievedAt:s.lastQuoteRetrievedAt,quoteObservedAt,spot:tickerSpot,
         one,five:m5,context,feedChecks,feedIssues,report,
         shadowProbe,bookSample:exitBookSample,indexSample:exitIndexSample,
         streamStatusSample:exitSocketSample,
         engineState:s,lastError:error
-      });
-      s.lastResearchTickAt=research.observedAt;
-      s.lastResearchError=null;
+      }));
+      if(archived.written){s.lastResearchTickAt=archived.value.observedAt;s.lastResearchError=null;}
+      else s.lastResearchError=archived.reason;
     }catch(e){
       s.lastResearchError=safeErr(e);
     }
@@ -694,7 +700,7 @@ export class ScoutEngineV4 extends DurableObject {
       try{
         const watch=this.stream.watchdog(at);
         if(watch==='RECONNECT_REQUIRED')
-          appendStreamEvent(this.ctx.storage.sql,{
+          this.recordOptionalStreamEvent({
             kind:'STREAM_RECONNECT',ticker:market?.ticker||null,at,
             detail:'Stream silence; no assumed current quote'});
         const keyId=this.env.KALSHI_V4_READ_KEY_ID;
@@ -702,7 +708,7 @@ export class ScoutEngineV4 extends DurableObject {
         if(market&&typeof keyId==='string'&&typeof privatePem==='string'){
           const previous=this.stream.ticker;
           const started=await this.stream.ensure(market.ticker,{keyId,privatePem},Date.now());
-          if(started)appendStreamEvent(this.ctx.storage.sql,{
+          if(started)this.recordOptionalStreamEvent({
             kind:'STREAM_SUBSCRIBED',ticker:market.ticker,at:Date.now(),
             detail:previous&&previous!==market.ticker?'Next 15-minute window':'Read-only subscription'});
           // A bounded public-REST comparison distinguishes broad outbound
@@ -725,19 +731,19 @@ export class ScoutEngineV4 extends DurableObject {
             ]);
             const safe=(r,format)=>r.status==='fulfilled'?
               format(r.value):'DIAGNOSTIC_UNAVAILABLE';
-            appendStreamEvent(this.ctx.storage.sql,{
+            this.recordOptionalStreamEvent({
               kind:'NETWORK_REST_CHECK',ticker:market.ticker,at:Date.now(),
               detail:safe(publicRest,checks=>checks.map(x=>x.endpoint+'_'+x.result).join('|'))});
-            appendStreamEvent(this.ctx.storage.sql,{
+            this.recordOptionalStreamEvent({
               kind:'AUTH_REST_CHECK',ticker:market.ticker,at:Date.now(),
               detail:safe(authenticatedRest,code=>String(code).slice(0,100))});
-            appendStreamEvent(this.ctx.storage.sql,{
+            this.recordOptionalStreamEvent({
               kind:'WS_HOST_HTTPS_CHECK',ticker:market.ticker,at:Date.now(),
               detail:safe(webSocketHttps,checks=>checks.map(x=>x.endpoint+'_'+x.result).join('|'))});
           }
         }else if(market&&(!keyId||!privatePem)){
           if(this.streamLastFault!=='READ_CREDENTIALS_UNAVAILABLE'){
-            appendStreamEvent(this.ctx.storage.sql,{
+            this.recordOptionalStreamEvent({
               kind:'STREAM_CONFIG_MISSING',ticker:market.ticker,at,
               detail:'V4 read-only stream secrets absent'});
             this.streamLastFault='READ_CREDENTIALS_UNAVAILABLE';
@@ -746,7 +752,7 @@ export class ScoutEngineV4 extends DurableObject {
       }catch(e){
         // Collecting stream history is never permitted to break V3-style
         // tick decisions, official outcomes or settlement reconciliation.
-        appendStreamEvent(this.ctx.storage.sql,{
+        this.recordOptionalStreamEvent({
           kind:'STREAM_RESEARCH_ERROR',ticker:market?.ticker||null,
           at:Date.now(),detail:'Isolated stream path unavailable'});
       }
@@ -761,10 +767,10 @@ export class ScoutEngineV4 extends DurableObject {
         if(market&&typeof keyId==='string'&&typeof privatePem==='string')
           await this.researchStream.ensure(market.ticker,{keyId,privatePem},Date.now());
         else if(market&&(!keyId||!privatePem))
-          appendResearchFeedEvent(this.ctx.storage.sql,'RESEARCH_STREAM_CONFIG_MISSING');
+          this.mainArchiveBudget.write(()=>appendResearchFeedEvent(this.ctx.storage.sql,'RESEARCH_STREAM_CONFIG_MISSING'));
       }catch{
         // Research failure never changes the V3-derived shadow evaluation.
-        try{appendResearchFeedEvent(this.ctx.storage.sql,'CF_CONNECT_ERROR')}catch{}
+        try{this.mainArchiveBudget.write(()=>appendResearchFeedEvent(this.ctx.storage.sql,'CF_CONNECT_ERROR'))}catch{}
       }
     }
     // Isolated official REST depth archive; no influence on engine, paper, or P&L.
@@ -783,7 +789,7 @@ export class ScoutEngineV4 extends DurableObject {
           if(result.ok){
             const archive=this.mainArchiveBudget.write(()=>appendRestBookSample(this.ctx.storage.sql,result.book));
             if(!archive.written){s.lastRestBookStatus='ARCHIVE_PAUSED_STORAGE_PRESSURE';s.lastRestBookError=archive.reason;this.save(s,tickMeta);return;}
-            appendStreamEvent(this.ctx.storage.sql,{
+            this.recordOptionalStreamEvent({
               kind:'REST_BOOK_SNAPSHOT',ticker:market.ticker,at:Date.now(),
               detail:'RECEIPT_ONLY'});
             s.lastRestBookStatus='REST_SNAPSHOT_RECORDED';
@@ -794,14 +800,14 @@ export class ScoutEngineV4 extends DurableObject {
             s.lastRestBookError=result.reason;
             if(result.reason==='REST_BOOK_HTTP_429')
               s.restBookBackoffUntil=Date.now()+REST_BOOK_RETRY_AFTER_429_MS;
-            appendStreamEvent(this.ctx.storage.sql,{
+            this.recordOptionalStreamEvent({
               kind:'REST_BOOK_FAULT',ticker:market.ticker,at:Date.now(),
               detail:result.reason});
           }
         }catch{
           s.lastRestBookStatus='REST_SNAPSHOT_UNAVAILABLE';
           s.lastRestBookError='REST_BOOK_ARCHIVE_ERROR';
-          appendStreamEvent(this.ctx.storage.sql,{
+          this.recordOptionalStreamEvent({
             kind:'REST_BOOK_FAULT',ticker:market.ticker,at:Date.now(),
             detail:'REST_BOOK_ARCHIVE_ERROR'});
         }
@@ -814,7 +820,7 @@ export class ScoutEngineV4 extends DurableObject {
     try{await this.run()}catch(e){
       // A full database cannot persist another error record. Preserve the
       // last committed heartbeat and report the original invocation failure.
-      if(isMainStorageFull(e)){console.error('MAIN_STORAGE_FULL_CRITICAL_WRITE');throw e;}
+      if(isMainStorageFull(e)){this.mainArchiveBudget.markFull(e);console.error('MAIN_STORAGE_FULL_CRITICAL_WRITE');throw e;}
       const s=this.record();
       this.save(s,{lastTick:Date.now(),lastError:'Uncaught cloud tick: '+safeErr(e)});
     }finally{
@@ -1150,7 +1156,7 @@ export class ScoutEngineV4 extends DurableObject {
       this.researchStream?.stop();
       s.monitoring=false;s.armed=false;this.save(s);
       await this.ctx.storage.deleteAlarm();
-      if(this.stream)appendStreamEvent(this.ctx.storage.sql,{
+      if(this.stream)this.recordOptionalStreamEvent({
         kind:'STREAM_STOPPED',at:Date.now(),detail:'V4 monitoring stopped by admin'});
     }
     else return json({error:'Not found'},404);

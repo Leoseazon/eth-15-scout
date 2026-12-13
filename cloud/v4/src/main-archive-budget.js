@@ -4,7 +4,7 @@
  * Deployment must explicitly attest an approved capacity; never infer it
  * from the existing size. Stop optional writes at 75% to reserve headroom.
  */
-export function createMainArchiveBudget(sql,{limitBytes,now=Date.now,cacheMs=5000}={}){
+export function createMainArchiveBudget(sql,{limitBytes,paused=false,now=Date.now,cacheMs=5000}={}){
  const limit=limitBytes==='10000000000'?10000000000:1000000000;
  const threshold=Math.floor(limit*.75);
  let checkedAt=null,bytes=null,fullFault=false;
@@ -14,14 +14,16 @@ export function createMainArchiveBudget(sql,{limitBytes,now=Date.now,cacheMs=500
    try{const value=sql.databaseSize;bytes=Number.isSafeInteger(value)&&value>=0?value:null}
    catch{bytes=null}
    checkedAt=t;
-   if(bytes!==null&&bytes<threshold)fullFault=false;
+   // A failed write stays latched for this isolate; a stale or lower size
+   // reading is not proof that a failed storage transaction has recovered.
   }
   return {databaseBytes:bytes,configuredLimitBytes:limit,
    optionalArchivePauseBytes:threshold,checkedAt,
-   optionalArchivesAllowed:bytes!==null&&bytes<threshold&&!fullFault,
+   optionalArchivesAllowed:!paused&&bytes!==null&&bytes<threshold&&!fullFault,
    status:bytes===null?'SIZE_UNVERIFIED':fullFault?'STORAGE_WRITE_FAILED':
-    bytes>=limit?'AT_OR_ABOVE_LIMIT':bytes>=threshold?'OPTIONAL_ARCHIVES_PAUSED':'NORMAL'};
+    bytes>=limit?'AT_OR_ABOVE_LIMIT':paused?'OWNER_ARCHIVE_PAUSE':bytes>=threshold?'OPTIONAL_ARCHIVES_PAUSED':'NORMAL'};
  }
+ function markFull(error){if(isMainStorageFull(error))fullFault=true;}
  function write(fn){
   if(!refresh().optionalArchivesAllowed)return {written:false,reason:'MAIN_ARCHIVE_STORAGE_PRESSURE'};
   try{return {written:true,value:fn()}}
@@ -30,7 +32,7 @@ export function createMainArchiveBudget(sql,{limitBytes,now=Date.now,cacheMs=500
    throw e;
   }
  }
- return {status:()=>refresh(true),write,allows:()=>refresh().optionalArchivesAllowed};
+ return {status:()=>refresh(true),write,markFull,allows:()=>refresh().optionalArchivesAllowed};
 }
 export function isMainStorageFull(error){
  return /(?:SQLITE_FULL|maximum database size|database or disk is full)/i.test(String(error?.message||error||''));
