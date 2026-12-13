@@ -19,7 +19,8 @@ import {validateKalshiSnapshot} from './feed-health.js';
 import {collectThrottledMarketFeeds} from './kraken-feed-scheduler.js';
 import {KalshiReadOnlySocket} from './kalshi-ws-transport.js';
 import {probeKalshiPublicRest,probeKalshiSignedRead,probeKalshiWebsocketHostHttps} from './kalshi-network-diagnostic.js';
-import {ensureStreamAudit,sampledStreamRecorder,appendStreamEvent,streamPage,latestStreamStatus} from './stream-audit.js';
+import {ensureStreamAudit,appendStreamEvent,streamPage,latestStreamStatus} from './stream-audit.js';
+import {createMainStreamRecorder} from './main-stream-archive.js';
 import {fetchOfficialRestBook,ensureRestBookArchive,appendRestBookSample,
  restBookPage,latestRestBookStatus} from './kalshi-rest-orderbook.js';
 import {KalshiResearchSocket} from './research-socket.js';
@@ -161,9 +162,9 @@ export class ScoutEngineV4 extends DurableObject {
     if(env.V4_STREAM_CAPTURE_ENABLED==='true'){
       // Keep live transport, sequence validation and held-side quotes intact.
       // Only the optional historical observation sink is capacity-gated.
-      const recordObservation=sampledStreamRecorder(this.ctx.storage.sql);
+      const recordObservation=createMainStreamRecorder(this.ctx.storage.sql,this.mainArchiveBudget);
       this.stream=new KalshiReadOnlySocket({
-        onObservation:observation=>this.mainArchiveBudget.write(()=>recordObservation(observation)),
+        onObservation:observation=>recordObservation(observation),
         onRawFrame:this.fullBookRecordingEnabled?
           ({packet,receivedAt})=>this.mainArchiveBudget.write(()=>appendFullBookFrame(this.ctx.storage.sql,packet,receivedAt)):()=>{},
         onFault:reason=>{

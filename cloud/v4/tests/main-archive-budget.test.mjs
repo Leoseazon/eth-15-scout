@@ -35,7 +35,8 @@ test('full fault blocks subsequent archive attempts without swallowing unrelated
 });
 test('MAIN-only integration keeps live transport and critical paper accounting, no destructive SQL',()=>{
  const s=readFileSync(new URL('../src/main-only-worker.js',import.meta.url),'utf8');
- assert.match(s,/onObservation:observation=>this.mainArchiveBudget.write/);
+ assert.match(s,/onObservation:observation=>recordObservation\(observation\)/);
+ assert.match(s,/createMainStreamRecorder\(this.ctx.storage.sql,this.mainArchiveBudget\)/);
  assert.match(s,/new KalshiReadOnlySocket/);
  assert.match(s,/this.stream.ensure\(market.ticker/);
  assert.match(s,/this.ctx.storage.transactionSync/);
@@ -57,4 +58,9 @@ test('owner pause applies even below capacity; critical full latch survives refr
  const c=createMainArchiveBudget({databaseSize:100});
  c.markFull(Error('Exceeded the maximum database size.'));
  assert.equal(c.status().optionalArchivesAllowed,false);
+});
+
+test('MAIN sampler is isolated from the research Worker and shared sampler',()=>{
+ const s=readFileSync(new URL('../src/controls-only-worker.js',import.meta.url),'utf8');
+ assert.doesNotMatch(s,/createMainStreamRecorder|main-stream-archive/);
 });
