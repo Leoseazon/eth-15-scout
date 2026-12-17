@@ -2,6 +2,8 @@
 const routes=new Map([
  ['/v1/main-maintenance/pause-flat','POST'],
  ['/v1/main-recovery/checkpoint','GET'],
+ ['/v1/main-recovery/fenced-bookmark','GET'],
+ ['/v1/main-recovery/archive-plan','GET'],
  ['/v1/main-funding/preview','GET'],
  ['/v1/main-funding/commit','POST'],
  ['/v1/start','POST'],
@@ -17,7 +19,7 @@ export default {async fetch(req,env){
  if(!auth||!auth.startsWith('Bearer ')||auth.length<39)return no(401,'ADMIN_CREDENTIAL_REQUIRED');
  if(!env.MAIN_ADMIN)return no(503,'PRIVATE_MAIN_BINDING_UNAVAILABLE');
  const h=new Headers({Authorization:auth});
- for(const n of ['X-Main-Confirm','X-Main-Recovery-At','Content-Type'])
+ for(const n of ['X-Main-Confirm','X-Main-Recovery-At','X-Main-Archive-Start','X-Main-Archive-End','Content-Type'])
   if(req.headers.has(n))h.set(n,req.headers.get(n));
  let body;
  if(u.pathname==='/v1/main-funding/commit'){

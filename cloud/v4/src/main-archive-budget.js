@@ -7,7 +7,7 @@
 export function createMainArchiveBudget(sql,{limitBytes,paused=false,now=Date.now,cacheMs=5000}={}){
  const limit=limitBytes==='10000000000'?10000000000:1000000000;
  const threshold=Math.floor(limit*.75);
- let checkedAt=null,bytes=null,fullFault=false;
+ let checkedAt=null,bytes=null,fullFault=false,criticalFullFault=false;
  function refresh(force=false){
   const t=now();
   if(force||checkedAt===null||t<checkedAt||t-checkedAt>=cacheMs){
@@ -18,12 +18,13 @@ export function createMainArchiveBudget(sql,{limitBytes,paused=false,now=Date.no
    // reading is not proof that a failed storage transaction has recovered.
   }
   return {databaseBytes:bytes,configuredLimitBytes:limit,
-   optionalArchivePauseBytes:threshold,checkedAt,
+   optionalArchivePauseBytes:threshold,checkedAt,criticalFullFault,
    optionalArchivesAllowed:!paused&&bytes!==null&&bytes<threshold&&!fullFault,
-   status:bytes===null?'SIZE_UNVERIFIED':fullFault?'STORAGE_WRITE_FAILED':
+   status:criticalFullFault?'CRITICAL_STORAGE_WRITE_FAILED':fullFault?'STORAGE_WRITE_FAILED':bytes===null?'SIZE_UNVERIFIED':
     bytes>=limit?'AT_OR_ABOVE_LIMIT':paused?'OWNER_ARCHIVE_PAUSE':bytes>=threshold?'OPTIONAL_ARCHIVES_PAUSED':'NORMAL'};
  }
  function markFull(error){if(isMainStorageFull(error))fullFault=true;}
+ function markCriticalFull(error){if(isMainStorageFull(error)){fullFault=true;criticalFullFault=true;}}
  function write(fn){
   if(!refresh().optionalArchivesAllowed)return {written:false,reason:'MAIN_ARCHIVE_STORAGE_PRESSURE'};
   try{return {written:true,value:fn()}}
@@ -32,7 +33,7 @@ export function createMainArchiveBudget(sql,{limitBytes,paused=false,now=Date.no
    throw e;
   }
  }
- return {status:()=>refresh(true),write,markFull,allows:()=>refresh().optionalArchivesAllowed};
+ return {status:()=>refresh(true),write,markFull,markCriticalFull,criticalWriteBlocked:()=>criticalFullFault,allows:()=>refresh().optionalArchivesAllowed};
 }
 export function isMainStorageFull(error){
  return /(?:SQLITE_FULL|maximum database size|database or disk is full)/i.test(String(error?.message||error||''));
