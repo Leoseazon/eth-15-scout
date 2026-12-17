@@ -41,7 +41,8 @@ test('MAIN-only integration keeps live transport and critical paper accounting, 
  assert.match(s,/this.stream.ensure\(market.ticker/);
  assert.match(s,/this.ctx.storage.transactionSync/);
  assert.match(s,/this.ctx.storage.kv.put\('runtime',runtime\)/);
- assert.match(s,/if\(isMainStorageFull\(e\)\).*throw e/);
+ assert.match(s,/runMainStorageAwareAlarm\(/);
+ assert.match(s,/mainStorageAwareBootstrap\(/);
  assert.match(s,/recordOptionalStreamEvent\(event\)/);
  assert.match(s,/mainArchiveBudget.write\(\(\)=>recordQuote/);
  assert.match(s,/mainArchiveBudget.write\(\(\)=>recordResearchTick/);

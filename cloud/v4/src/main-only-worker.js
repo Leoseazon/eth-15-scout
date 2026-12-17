@@ -27,7 +27,8 @@ import {KalshiResearchSocket} from './research-socket.js';
 import {checkCFValuesAccess} from './cf-access.js';
 import {verifyCFWebSocket} from './cf-ws-probe.js';
 import {getV4StorageInventory} from './storage-inventory.js';
-import {createMainArchiveBudget,isMainStorageFull} from './main-archive-budget.js';
+import {createMainArchiveBudget} from './main-archive-budget.js';
+import {runMainStorageAwareAlarm,mainStorageAwareBootstrap} from './main-storage-alarm.js';
 import {mainRecoveryCheckpoint,MAIN_RECOVERY_PATH} from './main-recovery-checkpoint.js';
 import {mainAdminAuthorized,pauseMainFlat,MAIN_MAINTENANCE_PATH} from './main-maintenance.js';
 import {settlementFirstPaperStep} from './settlement-first-paper.js';
@@ -817,18 +818,12 @@ export class ScoutEngineV4 extends DurableObject {
     }
   }
   async alarm(){
-    const start=Date.now();
-    try{await this.run()}catch(e){
-      // A full database cannot persist another error record. Preserve the
-      // last committed heartbeat and report the original invocation failure.
-      if(isMainStorageFull(e)){this.mainArchiveBudget.markFull(e);console.error('MAIN_STORAGE_FULL_CRITICAL_WRITE');throw e;}
-      const s=this.record();
-      this.save(s,{lastTick:Date.now(),lastError:'Uncaught cloud tick: '+safeErr(e)});
-    }finally{
-      const s=this.record();
-      // Stable cadence measured from tick START, not end. No overlapping runs.
-      if(s.monitoring)await this.ctx.storage.setAlarm(Math.max(Date.now()+1000,start+INTERVAL_MS));
-    }
+    return runMainStorageAwareAlarm({
+      budget:this.mainArchiveBudget,run:()=>this.run(),
+      persistError:e=>this.save(this.record(),{lastTick:Date.now(),lastError:'Uncaught cloud tick: '+safeErr(e)}),
+      isMonitoring:()=>this.record().monitoring,
+      schedule:at=>this.ctx.storage.setAlarm(at),intervalMs:INTERVAL_MS
+    });
   }
   async fetch(req){
     const path=new URL(req.url).pathname;
@@ -848,10 +843,11 @@ export class ScoutEngineV4 extends DurableObject {
       return json(result.body,result.status);
     }
     if(path==='/bootstrap'){
-      const s=this.record();
-      if(s.monitoring && await this.ctx.storage.getAlarm()===null)
-        await this.ctx.storage.setAlarm(Date.now()+1000);
-      return json({ok:true,monitoring:s.monitoring});
+      const receipt=await mainStorageAwareBootstrap({
+        budget:this.mainArchiveBudget,isMonitoring:()=>this.record().monitoring,
+        getAlarm:()=>this.ctx.storage.getAlarm(),schedule:at=>this.ctx.storage.setAlarm(at)
+      });
+      return json(receipt,receipt.ok?200:503);
     }
     // Admin-only, side-effect-free funding preview. The outer Worker requires
     // SCOUT_ADMIN_TOKEN; preview never credits money or changes paper state.
